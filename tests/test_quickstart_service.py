@@ -751,9 +751,8 @@ class QuickStartServiceTests(unittest.TestCase):
             required_user_inputs=(),
         )
         paper = next(item for item in __import__("lnl_toolbox.catalog", fromlist=["load_papers"]).load_papers() if item.id == "gce")
-        with patch("lnl_toolbox.catalog.paper_by_id", return_value=paper), \
+        with patch("lnl_toolbox.quickstart.service.load_catalog", return_value=({"fake-recipe": SimpleNamespace()}, (paper,))), \
              patch("lnl_toolbox.quickstart.service.find_exact_reproduction", return_value="fake-recipe"), \
-             patch("lnl_toolbox.quickstart.service.recipe_by_id", return_value=SimpleNamespace()), \
              patch("lnl_toolbox.quickstart.service.load_recipe_config", return_value={"data": {"name": "cifar10"}}), \
              patch("lnl_toolbox.quickstart.service.reference_train_size", return_value=12), \
              patch.object(self.data_service, "apply", return_value={"data": {"name": "cifar10"}}), \
@@ -767,6 +766,19 @@ class QuickStartServiceTests(unittest.TestCase):
         self.assertEqual(plan.status, "unsupported")
         self.assertIsNone(plan.command)
         self.assertIn("preflight failed", plan.details)
+
+    def test_plan_validates_one_complete_recipe_index_per_request(self) -> None:
+        from lnl_toolbox import catalog
+
+        with patch.object(catalog, "_builtin_recipe_index", wraps=catalog._builtin_recipe_index) as index:
+            for _ in range(2):
+                plan = self.service.build_plan(
+                    dataset_alias="local-cifar10",
+                    noise_selection=QuickStartNoiseSelection("clean", "clean"),
+                    paper_id="gce",
+                )
+                self.assertEqual(plan.status, "ready")
+            self.assertEqual(index.call_count, 2)
 
     def test_adapted_split_counts_follow_paper_fraction_on_mini_dataset(self) -> None:
         profile = self.data_service.status("local-cifar10").profile.to_dict()
@@ -993,7 +1005,7 @@ class QuickStartServiceTests(unittest.TestCase):
         )
         with patch("lnl_toolbox.quickstart.service.reference_train_size", return_value=None), \
              patch.object(self.service.experiment_service, "list_config_compatibility",
-                          return_value=(("gce", compatibility),)), \
+                          return_value=(("gce", compatibility),)) as compatibility_check, \
              patch.object(self.service, "artifact_root", Path("artifacts")):
             plan = self.service.build_plan(
                 dataset_alias="local-cifar10",
@@ -1008,8 +1020,11 @@ class QuickStartServiceTests(unittest.TestCase):
                 args = build_parser().parse_args(shlex.split(command)[1:])
                 self.assertEqual(args.dry_run, dry_run)
                 with patch("lnl_toolbox.cli.main.DEFAULT_DATA_SERVICE", self.data_service):
-                    _, path, recipe, _ = _load_source(args)
+                    effective, path, recipe, _ = _load_source(args)
                 self.assertEqual((recipe.id, path), (plan.recipe_id, expected.config_path))
+                planned = compatibility_check.call_args.args[1]["gce"]
+                self.assertEqual(planned["data"].get("validation_split"),
+                                 effective["data"].get("validation_split"))
 
     def test_changed_experiment_seed_is_not_mistaken_for_exact_recipe(self) -> None:
         paper = SimpleNamespace(configs=(SimpleNamespace(profile="reproduction", recipe_id="formal-gce"),))
@@ -1021,6 +1036,34 @@ class QuickStartServiceTests(unittest.TestCase):
                 paper, dataset_adapter="cifar10",
                 noise_selection=QuickStartNoiseSelection("synthetic", "symmetric", rate=0.2, seed=7),
             ))
+
+    def test_switching_datasets_reselects_and_checks_the_adapted_split(self) -> None:
+        from lnl_toolbox.catalog import load_yaml
+        from lnl_toolbox.cli.paper_editor import PaperDraft
+
+        root = Path(self.temp.name)
+        data = DataService(
+            registry=DatasetRegistry((_FakeTenClassImageAdapter(), _FakeCifar100Adapter())),
+            catalog=LocalDatasetCatalog(root / "switch.json"),
+        )
+        service = QuickStartService(data, artifact_root=root / "switch-artifacts")
+        noise = QuickStartNoiseSelection("clean", "clean")
+        configs = []
+        for alias, adapter in (("first", "cifar10"), ("second", "cifar100")):
+            data.register(alias, adapter, {"root": str(self.data_root)})
+            data.inspect(alias)
+            plan = service.build_plan(dataset_alias=alias, noise_selection=noise, paper_id="gce")
+            self.assertEqual(plan.status, "ready", plan.details)
+            original = load_yaml(Path(plan.generated_config_path))
+            draft = PaperDraft(original, recipe="gce")
+            draft.edit("optimizer.lr", "0.02")
+            effective = draft.effective(for_review=True)
+            self.assertEqual(effective["data"], original["data"])
+            self.assertEqual(effective["data"]["name"], adapter)
+            self.assertEqual(effective["data"]["validation_split"]["source"], "training_pool")
+            service.experiment_service.preflight(effective, check_data=True)
+            configs.append(effective)
+        self.assertNotEqual(configs[0]["data"]["num_classes"], configs[1]["data"]["num_classes"])
 
 
     def test_all_ready_options_build_ready_plans_across_registered_class_spaces(self) -> None:

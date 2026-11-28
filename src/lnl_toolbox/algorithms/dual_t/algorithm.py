@@ -404,6 +404,12 @@ class DualTAlgorithm:
     def _append_metrics(self, row: Mapping[str, Any]) -> None:
         with self.metrics_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(row), sort_keys=True) + "\n")
+        stage = row.get("stage")
+        if row.get("event") == "epoch" and stage in {"posterior", "final"}:
+            from lnl_toolbox.training.progress import emit_epoch_progress
+
+            budget = self.method_config.posterior_stage if stage == "posterior" else self.method_config.final_stage
+            emit_epoch_progress(row, stage=str(stage), epoch=int(row["epoch"]), total=budget.epochs)
 
     def _train_epoch(
         self,

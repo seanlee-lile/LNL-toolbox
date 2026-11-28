@@ -280,6 +280,17 @@ class TRevisionAlgorithm:
         self._update_stage_stopper(row)
         with self.metrics_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(row), sort_keys=True) + "\n")
+        if row.get("event") == "epoch":
+            stage = str(row["stage"])
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            # Transition matrices remain in metrics.jsonl; streaming them a
+            # second time would grow quadratically with the class count.
+            display_keys = ("event", "epoch", "global_step", "learning_rate",
+                            "train_loss", "train_accuracy", "noisy_validation_accuracy",
+                            "revised_noisy_validation_accuracy")
+            emit_epoch_progress({key: row[key] for key in display_keys if key in row},
+                                stage=stage, epoch=int(row["epoch"]),
+                                total=getattr(self.method_config, stage).epochs)
 
     def _update_stage_stopper(self, row: Mapping[str, Any]) -> None:
         stopper = self.stage_stoppers.get(str(row.get("stage", "")))

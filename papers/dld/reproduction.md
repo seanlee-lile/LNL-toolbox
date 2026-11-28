@@ -39,6 +39,13 @@ pre-correction artifact 记录稳定索引、noisy targets、邻居分布、part
 `y0`、`yn`、`yd`、condition features、manifest/mapping hashes、feature/transform identity、
 KNN/GMM 设置和 fidelity。它会先写入 sibling temporary NPZ、重载验证，再原子替换。
 
+`--epochs N` changes only `dld.diffusion.epochs`. Resume verifies the original
+manifest and sample mapping, extractor content and provenance, preprocessing,
+pre-correction artifact, schedule and inference strategy. Moving a run with
+its verified extractor weight copy is not permission to substitute a different
+backbone or relax content checks. The paper-oriented path selects on noisy
+validation and reports on clean test.
+
 ## Claim boundary
 
 workflow 或 smoke 成功不能作为论文 numerical reproduction 的证据。完整的论文噪声/数据

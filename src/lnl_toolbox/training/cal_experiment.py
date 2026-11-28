@@ -197,6 +197,10 @@ def run_cal_experiment(
                                            {"model": warmup, "optimizer": warmup_optimizer}):
                     break
             print(f"CAL warmup epoch {epoch + 1} epoch_seconds={time.perf_counter() - epoch_started:.3f}", flush=True)
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress({"event": "warmup", "epoch": epoch + 1}, stage="warmup",
+                                epoch=epoch + 1, total=warmup_epochs,
+                                seconds=time.perf_counter() - epoch_started)
         warmup_stopping.restore_best({"model": warmup})
         atomic_save(
             {
@@ -309,6 +313,8 @@ def run_cal_experiment(
             row_values, require_validation=validation_loader is not None
         ); rows.append(row)
         _write_epoch_metrics(rows, metrics_path)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+        emit_epoch_progress(row, stage="main", epoch=epoch + 1, total=epochs)
         if scheduler is not None:
             scheduler.step(resolve_confidence_weight(
                 epoch + 1,

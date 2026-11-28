@@ -18,6 +18,32 @@ import command_console  # noqa: E402
 
 
 class CommandConsoleTest(unittest.TestCase):
+    def test_custom_clothing_manifests_survive_web_save_and_cli_source_load(self):
+        import yaml
+        from lnl_toolbox.cli.main import build_parser, _load_source
+
+        with tempfile.TemporaryDirectory(dir=command_console.ROOT) as directory:
+            root = Path(directory)
+            source = root / "source.yaml"
+            output = root / "saved.yaml"
+            config = {
+                "kind": "experiment",
+                "data": {"name": "clothing1m", "root": str(root),
+                         "noisy_validation_manifest": "splits/noisy.txt",
+                         "clean_train_manifest": "splits/clean.txt"},
+                "model": {"name": "tiny_cnn"},
+            }
+            source.write_text(yaml.safe_dump(config), encoding="utf-8")
+            preview = command_console._config_payload(path_value=str(source))
+            result = command_console._save_config({
+                "source_path": str(source), "path": str(output), "content": preview["content"],
+            })
+            args = build_parser().parse_args(["run", "--config", str(output)])
+            effective, _, _, _ = _load_source(args)
+            for field in ("noisy_validation_manifest", "clean_train_manifest"):
+                self.assertEqual(effective["data"][field], config["data"][field])
+            self.assertEqual(yaml.safe_load(result["content"])["data"], effective["data"])
+
     def test_recipe_identity_matches_paper_dataset_and_editor_on_cold_and_warm_cache(self):
         from lnl_toolbox.training.results import config_hash
         from tests.test_recipe_identity import _current_path
@@ -2103,6 +2129,152 @@ eval(quote + workflow + 'console.log(compatibilityWorkflowCommand("run"));');
         finally:
             with command_console.JOBS_LOCK:
                 command_console.JOBS.pop(job.job_id, None)
+
+
+class SharedParameterEditorTest(unittest.TestCase):
+    def test_guided_lr_and_explicit_repartition_preserve_sample_contract(self):
+        import numpy as np
+        from lnl_toolbox.catalog import load_yaml
+        from lnl_toolbox.cli.paper_editor import PaperDraft
+        from lnl_toolbox.data.contracts import DataRequirements, DataRole, RawDatasetSplit
+        from lnl_toolbox.data.registry import DatasetRegistry
+        from lnl_toolbox.training.data_service import prepare_experiment_data
+
+        class NativeAdapter:
+            name, aliases = "cifar10", ()
+
+            def validate(self, spec):
+                pass
+
+            def load(self, spec, split, *, seed):
+                ids = {"train": np.arange(90), "validation": np.arange(90, 100),
+                       "test": np.arange(100, 120)}[split]
+                labels = ids % 10
+                return RawDatasetSplit(np.column_stack((ids, ids)), labels, ids,
+                                       self.name, split, 10, clean_targets=labels)
+
+        roles = frozenset({DataRole.TRAIN, DataRole.CLEAN_VALIDATION, DataRole.TEST})
+        requirements = DataRequirements(roles=roles, validation_targets="clean", needs_noise_manifest=True)
+        def membership(config, where):
+            return prepare_experiment_data(config, requirements=requirements, run_dir=where,
+                                           seed=7, registry=DatasetRegistry((NativeAdapter(),)))
+
+        with tempfile.TemporaryDirectory(dir=command_console.ROOT) as directory:
+            root = Path(directory)
+            for source_is_pool in (False, True):
+                with self.subTest(source_is_pool=source_is_pool):
+                    data = {"name": "cifar10", "root": directory, "validation_size": 10}
+                    if source_is_pool:
+                        data["validation_split"] = {"source": "training_pool"}
+                    original = {"schema_version": 1, "kind": "experiment", "data": data,
+                                "loss": {"name": "ce"}, "loader": {"batch_size": 8, "num_workers": 0},
+                                "noise": {"name": "symmetric", "rate": 0.2, "seed": 17},
+                                "optimizer": {"name": "sgd", "lr": 0.01}}
+                    import yaml
+                    source = root / "source.yaml"
+                    source.write_text(yaml.safe_dump(original), encoding="utf-8")
+                    draft = PaperDraft(original)
+                    draft.edit("optimizer.lr", "0.02")
+                    patch = [{"path": "optimizer.lr", "value": 0.02}]
+                    request = {"source_path": str(source), "patches": patch}
+                    result = command_console._save_config(request, for_review=True,
+                                                          destination=root / f"review-{source_is_pool}.yaml")
+                    self.assertEqual(yaml.safe_load(result["content"]), draft.effective(for_review=True))
+                    self.assertEqual(result["review_details"]["validation_before"],
+                                     result["review_details"]["validation_after"])
+                    previous = membership(original, root / f"before-{source_is_pool}")
+                    unchanged = membership(draft.effective(), root / f"after-{source_is_pool}")
+                    np.testing.assert_array_equal(previous.validation_indices, unchanged.validation_indices)
+                    np.testing.assert_array_equal(previous.train_indices, unchanged.train_indices)
+                    self.assertEqual(previous.data_fingerprint, unchanged.data_fingerprint)
+                    self.assertEqual(previous.manifest.mapping_hash, unchanged.manifest.mapping_hash)
+
+                    draft.select_validation_pool(True)
+                    reviewed = command_console._save_config({**request, "repartition_validation": True},
+                        for_review=True, destination=root / f"pool-{source_is_pool}.yaml")
+                    saved = command_console._save_config({**request, "content": reviewed["content"],
+                        "expected_review_content": reviewed["content"]}, destination=root / f"save-{source_is_pool}.yaml")
+                    effective = load_yaml(command_console.ROOT / saved["path"])
+                    self.assertEqual(effective, draft.effective())
+                    self.assertEqual(saved["content"], reviewed["content"])
+                    repartitioned = membership(effective, root / f"pool-run-{source_is_pool}")
+                    self.assertEqual(repartitioned.validation_indices.size, previous.validation_indices.size)
+                    if not source_is_pool:
+                        self.assertGreater(np.intersect1d(repartitioned.validation_indices, np.arange(90)).size, 0)
+                        self.assertFalse(np.array_equal(repartitioned.validation_indices, previous.validation_indices))
+                        self.assertEqual(reviewed["review_details"]["validation_after"]["source"], "training_pool")
+                    np.testing.assert_array_equal(repartitioned.dataset_for(DataRole.TEST).indices, np.arange(100, 120))
+                    draft.undo()
+                    self.assertEqual(draft.effective()["data"], original["data"])
+
+    def test_paper_review_reports_change_before_save_requires_acknowledgement(self):
+        import yaml
+        with tempfile.TemporaryDirectory(dir=command_console.ROOT) as directory:
+            root = Path(directory)
+            payload = {"recipe": "gce-cifar10-noise02-reproduction",
+                       "patches": [{"path": "loss.q", "value": 0.6}]}
+            review = command_console._save_config(payload, for_review=True, destination=root / "review.yaml")
+            details = review["review_details"]
+            self.assertTrue(details["requires_paper_ack"])
+            self.assertIn("loss.q", {x["path"] for x in details["paper_changes"]})
+            snapshot = {**payload, "content": review["content"], "expected_review_content": review["content"]}
+            target = root / "save.yaml"
+            with self.assertRaises(ValueError):
+                command_console._save_config(snapshot, destination=target)
+            self.assertFalse(target.exists())
+            saved = command_console._save_config({**snapshot, "acknowledge_paper_impact": True}, destination=target)
+            config = yaml.safe_load(saved["content"])
+            self.assertTrue(config["meta"]["web_parameter_record"]["paper_change_acknowledged"])
+            config["meta"]["web_parameter_record"]["paper_change_acknowledged"] = False
+            self.assertEqual(config, yaml.safe_load(review["content"]))
+
+    def test_switching_dataset_profile_changes_choices_without_editing_config(self):
+        from lnl_toolbox.catalog import load_yaml, recipe_by_id
+        from lnl_toolbox.cli.paper_editor import PaperDraft
+        from lnl_toolbox.parameters import parameter_schema
+
+        recipe = recipe_by_id("gce-cifar10-noise02-smoke")
+        original = load_yaml(recipe.config_path)
+        for profile, expected, omitted in (
+            ({"modality": "image", "channels": 3}, "tiny_cnn", "feature_mlp"),
+            ({"modality": "tabular", "input_shape": [6]}, "feature_mlp", "tiny_cnn"),
+        ):
+            cli = PaperDraft(original, recipe=recipe.id, dataset_profile=profile)
+            web = parameter_schema(original, recipe=recipe.id, dataset_profile=profile)
+            web_field = next(field for field in web["fields"] if field["path"] == "model.name")
+            permitted = {choice["value"] for choice in web_field["choices"]}
+            self.assertEqual(cli.fields["model.name"]["choices"], web_field["choices"])
+            self.assertIn(expected, permitted)
+            self.assertIn(original["model"]["name"], permitted)
+            self.assertNotIn(omitted, permitted)
+            self.assertEqual(web["input_spec_suggestions"]["modality"], profile["modality"])
+        self.assertEqual(original, load_yaml(recipe.config_path))
+
+    def test_cli_save_web_review_and_web_save_share_effective_multistage_yaml(self):
+        from lnl_toolbox.catalog import load_yaml, recipe_by_id
+        from lnl_toolbox.cli.paper_editor import save_paper_draft
+
+        recipe = recipe_by_id("cifar10-dual-t-sym20")
+        patches = [{"path": "posterior_stage.optimizer.lr", "value": 0.015},
+                   {"path": "posterior_stage.scheduler.name", "value": "multistep"},
+                   {"path": "posterior_stage.scheduler.milestones", "value": [5, 10]},
+                   {"path": "posterior_stage.epochs", "value": 30}]
+        with tempfile.TemporaryDirectory(dir=command_console.ROOT) as directory:
+            root = Path(directory)
+            payload = {"recipe": recipe.id, "patches": patches, "acknowledge_paper_impact": True}
+            cli_path = save_paper_draft(load_yaml(recipe.config_path),
+                                        ["posterior_stage.optimizer.lr=0.015", "posterior_stage.scheduler.name=multistep",
+                                         "posterior_stage.scheduler.milestones=[5,10]", "posterior_stage.epochs=30"],
+                                        root / "cli.yaml", recipe=recipe.id)
+            review = command_console._save_config(payload, for_review=True, destination=root / "review.yaml")
+            self.assertEqual(load_yaml(cli_path), load_yaml(root / "review.yaml"))
+            stage = load_yaml(cli_path)["posterior_stage"]
+            self.assertEqual(stage["epochs"], 30)
+            self.assertEqual(stage["scheduler"]["name"], "multistep")
+            self.assertEqual(stage["scheduler"]["milestones"], [5, 10])
+            command_console._save_config({**payload, "expected_review_content": review["content"]},
+                                         destination=root / "saved.yaml")
+            self.assertEqual(load_yaml(root / "saved.yaml"), load_yaml(cli_path))
 
 
 if __name__ == "__main__":

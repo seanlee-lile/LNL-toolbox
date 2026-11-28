@@ -12,7 +12,7 @@ from lnl_toolbox.data.cifar import CifarData
 from lnl_toolbox.data.cifar_n import CifarNAdapter
 from lnl_toolbox.data.contracts import DataSpec
 from lnl_toolbox.data.profile import DatasetSemanticHints, KnowledgeState, Modality, NoiseStatus
-from lnl_toolbox.data.registry import DatasetRegistry
+from lnl_toolbox.data.registry import DatasetRegistry, training_pool_size
 from lnl_toolbox.data.mnist import MnistAdapter
 from lnl_toolbox.data.real_noise import Animal10NAdapter, Clothing1MAdapter
 from lnl_toolbox.data.sources import CifarAdapter, SyntheticAdapter, UciBinaryAdapter
@@ -93,8 +93,13 @@ class _data_adapters_DataAdapterFixtureTest(unittest.TestCase):
             test = clothing.load(DataSpec('clothing1m', root=root), 'test', seed=1)
             self.assertIsNone(train.clean_targets)
             self.assertEqual(test.clean_targets.tolist(), [3])
+            registry = DatasetRegistry((clothing,))
+            pool = registry.training_pool(DataSpec('clothing1m', root=root), seed=1, train=train)
+            self.assertIs(pool, train)
+            self.assertEqual(training_pool_size('clothing1m', {'train': 1, 'validation': 1}), 1)
+            self.assertEqual(training_pool_size('cifar10', {'train': 8, 'validation': 2}), 10)
             service = DataService(
-                DatasetRegistry((clothing,)),
+                registry,
                 LocalDatasetCatalog(root / 'catalog.json'),
             )
             service.register('clothing-fixture', 'clothing1m', {'root': root})
@@ -120,6 +125,61 @@ class _data_adapters_DataAdapterFixtureTest(unittest.TestCase):
             self.assertIsNone(train.clean_targets)
             self.assertEqual(len(test), 10)
             self.assertIsNotNone(test.clean_targets)
+
+    def test_explicit_clothing_noisy_validation_preserves_train_ids(self) -> None:
+        from lnl_toolbox.training.data_service import prepare_experiment_data
+        from lnl_toolbox.training.runners import resolve_data_requirements
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            train_keys = ["a.jpg", "b.jpg", "c.jpg"]
+            for name in [*train_keys, "clean.jpg", "test.jpg"]:
+                Image.new("RGB", (4, 4), "white").save(root / name)
+            (root / "noisy_train_key_list.txt").write_text("\n".join(train_keys), encoding="utf-8")
+            (root / "clean_val_key_list.txt").write_text("clean.jpg", encoding="utf-8")
+            (root / "clean_test_key_list.txt").write_text("test.jpg", encoding="utf-8")
+            (root / "noisy_label_kv.txt").write_text("a.jpg 1\nb.jpg 2\nc.jpg 3", encoding="utf-8")
+            (root / "clean_label_kv.txt").write_text("clean.jpg 4\ntest.jpg 5", encoding="utf-8")
+            (root / "clean_train_key_list.txt").write_text("clean.jpg", encoding="utf-8")
+            (root / "heldout.txt").write_text("./b.jpg", encoding="utf-8")
+            adapter = Clothing1MAdapter()
+            with self.assertRaises(UnsupportedDatasetSplitError):
+                adapter.load(DataSpec("clothing1m", root=root), "clean_train", seed=1)
+            opted_in = DataSpec("clothing1m", root=root, options={"clean_train_manifest": "clean_train_key_list.txt"})
+            self.assertEqual(adapter.load(opted_in, "clean_train", seed=1).observed_targets.tolist(), [4])
+            config = {"execution": {"runner": "instance_transition"},
+                      "algorithm": {"name": "pdl"},
+                      "data": {"name": "clothing1m", "root": str(root), "image_size": 32,
+                               "noisy_validation_manifest": "heldout.txt"},
+                      "noise": {"type": "native", "validation_targets": "noisy"},
+                      "warmup": {"noisy_validation_size": 1}}
+            requirements = resolve_data_requirements(config, expected_runner="instance_transition")
+            def prepare():
+                return prepare_experiment_data(config, requirements=requirements, run_dir=root / "run", seed=1)
+            prepared = prepare()
+            self.assertEqual(prepared.train_indices.tolist(), [0, 2])
+            self.assertEqual(prepared.validation_indices.tolist(), [1])
+            self.assertEqual(next(iter(prepared.loader(DataRole.NOISY_VALIDATION)))["target"].tolist(), [2])
+            self.assertEqual(prepare().data_fingerprint, prepared.data_fingerprint)
+            (root / "heldout.txt").write_text("a.jpg", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "data_manifest"):
+                prepare()
+            (root / "heldout.txt").write_text("clean.jpg", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "outside noisy train"):
+                prepare()
+
+    def test_clothing_manifest_schema_is_opt_in_and_dataset_specific(self):
+        from lnl_toolbox.catalog import validate_config
+
+        config = {"data": {"name": "clothing1m"}, "model": {"name": "tiny_cnn"}}
+        validate_config(config)
+        for field in ("clean_train_manifest", "noisy_validation_manifest"):
+            for value in ("", 8):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                    validate_config({**config, "data": {**config["data"], field: value}})
+            with self.assertRaisesRegex(ValueError, "Clothing1M"):
+                validate_config({**config, "data": {"name": "cifar10", field: "custom.txt"}})
+            validate_config({**config, "data": {**config["data"], field: "manifest files/custom.txt"}})
 
     def test_animal10n_official_binary_layout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

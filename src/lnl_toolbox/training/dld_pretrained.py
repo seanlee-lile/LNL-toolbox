@@ -225,6 +225,9 @@ def _cached_torchvision_weight(url: str) -> Path:
 
 def load_torchvision_resnet34_imagenet1k_v1_source(
     source_config: Mapping[str, Any],
+    *,
+    portable_copy: Path | None = None,
+    expected_provenance: Mapping[str, Any] | None = None,
 ) -> DLDTorchvisionResNet34Source:
     if str(source_config.get("adapter", "")).strip().lower() != (
         "torchvision_resnet34_imagenet1k_v1"
@@ -238,14 +241,56 @@ def load_torchvision_resnet34_imagenet1k_v1_source(
     from torchvision.models import ResNet34_Weights, resnet34
 
     weights = ResNet34_Weights.IMAGENET1K_V1
-    cached = _cached_torchvision_weight(weights.url)
+    use_copy = portable_copy is not None and portable_copy.exists() and expected_provenance is not None
+    cached = portable_copy if use_copy else _cached_torchvision_weight(weights.url)
     identity = DLDSourceFileIdentity.capture(cached)
+    if expected_provenance is not None:
+        saved = expected_provenance.get("checkpoint")
+        if not isinstance(saved, Mapping) or (
+            saved.get("sha256"), saved.get("size")
+        ) != (identity.sha256, identity.size):
+            raise ValueError("DLD pretrained checkpoint content does not match saved provenance")
     # The official cached checkpoint is fingerprinted before loading.
-    model = _TorchvisionResNet34FeatureModel(resnet34(weights=weights), str(source_config["input_contract"])).eval()
+    if use_copy:
+        backbone = resnet34(weights=None)
+        backbone.load_state_dict(torch.load(cached, map_location="cpu", weights_only=True))
+    else:
+        backbone = resnet34(weights=weights)
+    model = _TorchvisionResNet34FeatureModel(backbone, str(source_config["input_contract"])).eval()
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     result = DLDTorchvisionResNet34Source(identity, model)
     result.assert_unchanged()
+    if expected_provenance is not None:
+        current = dict(result.provenance)
+        current["checkpoint"] = expected_provenance["checkpoint"]
+        if current != dict(expected_provenance):
+            raise ValueError("DLD feature source or preprocessing provenance changed")
+    if portable_copy is not None and not use_copy:
+        from tempfile import NamedTemporaryFile
+        from shutil import copyfileobj
+
+        if portable_copy.exists():
+            linked = DLDSourceFileIdentity.capture(portable_copy)
+            if (linked.sha256, linked.size) != (identity.sha256, identity.size):
+                raise ValueError("DLD run-local weight copy does not match the pretrained source")
+        else:
+            with NamedTemporaryFile(dir=portable_copy.parent, delete=False) as destination:
+                temporary = Path(destination.name)
+                try:
+                    with Path(identity.path).open("rb") as source:
+                        copyfileobj(source, destination)
+                except BaseException:
+                    destination.close()
+                    temporary.unlink(missing_ok=True)
+                    raise
+            try:
+                copied = DLDSourceFileIdentity.capture(temporary)
+                if (copied.sha256, copied.size) != (identity.sha256, identity.size):
+                    raise ValueError("DLD copied weight content does not match the pretrained source")
+                os.replace(temporary, portable_copy)
+            finally:
+                temporary.unlink(missing_ok=True)
     return result
 
 

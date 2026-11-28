@@ -35,7 +35,7 @@ from lnl_toolbox.estimators.mc_ldce import MCLDCEEstimator, build_label_imputati
 from lnl_toolbox.noise.transition import TransitionArtifact
 
 # --- merged from test_mc_ldce.py ---
-from lnl_toolbox.models.feature_output import forward_with_features
+from lnl_toolbox.models.feature_output import classifier_parameters, forward_with_features
 
 # --- merged from test_mc_ldce.py ---
 from lnl_toolbox.models.mc_ldce_cnn import MCLDCECifarCNN
@@ -58,6 +58,33 @@ class _mc_ldce__LinearFeatures(nn.Module):
 
 # --- merged from test_mc_ldce.py ---
 class _mc_ldce_MCLDCETest(unittest.TestCase):
+
+    def test_torchvision_resnet_preserves_logits_and_parameter_names(self) -> None:
+        from torchvision.models import resnet18
+
+        model = resnet18(weights=None, num_classes=14).eval()
+        original_keys = set(model.state_dict())
+        for side in (32, 96):
+            with self.subTest(side=side), torch.no_grad():
+                inputs = torch.randn(1, 3, side, side)
+                result = forward_with_features(model, inputs)
+                self.assertEqual(result.features.shape, (1, model.fc.in_features))
+                torch.testing.assert_close(result.logits, model(inputs))
+        weight, bias = classifier_parameters(model)
+        self.assertIs(weight, model.fc.weight)
+        self.assertIs(bias, model.fc.bias)
+        _prepare_classifier(model)
+        self.assertEqual(set(model.state_dict()), original_keys - {'fc.bias'})
+        self.assertEqual(model.fc.out_features, 14)
+        self.assertIsNone(classifier_parameters(model)[1])
+
+    def test_fc_named_head_is_not_implicitly_a_torchvision_resnet(self) -> None:
+        model = nn.Module()
+        model.fc = nn.Linear(2, 2)
+        with self.assertRaisesRegex(TypeError, 'direct linear classifier'):
+            _prepare_classifier(model)
+        with self.assertRaisesRegex(TypeError, 'does not expose'):
+            forward_with_features(model, torch.zeros(1, 2))
 
     def test_epoch_metrics_writer_rewrites_complete_history(self) -> None:
         import json
@@ -252,6 +279,15 @@ class _mc_ldce_MCLDCETest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch('lnl_toolbox.training.mc_ldce_experiment.prepare_experiment_data', return_value=prepared), \
              patch('lnl_toolbox.training.mc_ldce_experiment.build_reproduction_model', side_effect=build):
+            for replacement, message in (
+                ({**config["transition"], "num_classes": 3}, "transition.num_classes"),
+                ({"estimator": "known", "matrix": np.eye(3).tolist()}, "transition matrix shape"),
+            ):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    run_mc_ldce_experiment(
+                        {**config, "transition": replacement}, output_dir=directory, requirements=object()
+                    )
+                self.assertEqual(models, [])
             run_dir = run_mc_ldce_experiment(config, output_dir=directory, requirements=object())
             uninterrupted = torch.load(run_dir / 'last.pt', weights_only=False)
             self.assertFalse(torch.equal(models[0][1], uninterrupted['model']['encoder.weight']))

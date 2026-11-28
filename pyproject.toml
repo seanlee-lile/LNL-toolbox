@@ -60,6 +60,7 @@ show_missing = true
 skip_covered = true
 
 [tool.setuptools.data-files]
+"share/lnl-toolbox/parameter-metadata" = ["web/lnl_parameter_metadata_registry_revised.yaml"]
 "share/lnl-toolbox/configs/methods/apl" = [
     "configs/methods/apl/cifar10-sym20-reproduction.yaml",
     "configs/methods/apl/cifar10-sym20-smoke.yaml",

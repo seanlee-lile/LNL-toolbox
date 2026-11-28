@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext, redirect_stdout
-from importlib import metadata
+from importlib import import_module, metadata
 import json
 from pathlib import Path
 import platform
@@ -18,6 +18,8 @@ from lnl_toolbox.catalog import (
     check_builtin_recipe_resources,
     discover_recipes,
     find_project_root,
+    find_paper,
+    load_catalog,
     load_papers,
     load_yaml,
     paper_by_id,
@@ -28,29 +30,42 @@ from lnl_toolbox.catalog import (
     select_paper_config,
     validate_config,
 )
-from lnl_toolbox.composition import (
-    apply_overrides,
-    validate_composition,
-    write_composed_config,
-)
 from lnl_toolbox.core.config_overrides import apply_override_assignments
-from lnl_toolbox.evaluation.run_comparison import compare_runs, write_report
-from lnl_toolbox.training.data_service import DEFAULT_DATA_SERVICE, DatasetStatusReport
 from lnl_toolbox.data.profile import NoiseRateInfo, NoiseRateStatus
 from lnl_toolbox.training.compatibility import CompatibilityResult, CompatibilityStatus
 from lnl_toolbox.training.runners import apply_epoch_override, resolve_runner, runner_names
-from lnl_toolbox.training.service import ExperimentService
-from lnl_toolbox.training.sweep import (
-    plan_sweep,
-    resolve_planned_config,
-    run_sweep,
-    sweep_status,
-)
 from lnl_toolbox.cli.ports import cleanup_ports
+
+_RUNTIME_EXPORTS = {
+    "apply_overrides": "lnl_toolbox.composition",
+    "validate_composition": "lnl_toolbox.composition",
+    "write_composed_config": "lnl_toolbox.composition",
+    "compare_runs": "lnl_toolbox.evaluation.run_comparison",
+    "write_report": "lnl_toolbox.evaluation.run_comparison",
+    "DEFAULT_DATA_SERVICE": "lnl_toolbox.training.data_service",
+    "DatasetStatusReport": "lnl_toolbox.training.data_service",
+    "ExperimentService": "lnl_toolbox.training.service",
+    "plan_sweep": "lnl_toolbox.training.sweep",
+    "resolve_planned_config": "lnl_toolbox.training.sweep",
+    "run_sweep": "lnl_toolbox.training.sweep",
+    "sweep_status": "lnl_toolbox.training.sweep",
+}
+
+
+def __getattr__(name: str):
+    if name not in _RUNTIME_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(_RUNTIME_EXPORTS[name]), name)
+
+
+def _runtime(name: str):
+    # Preserve module-level injection and imports while loading only the
+    # implementation needed by the selected command.
+    return globals()[name] if name in globals() else __getattr__(name)
 
 
 def _validate_with_registry(config: dict[str, Any], *, check_data: bool):
-    return ExperimentService().preflight(config, check_data=check_data)
+    return _runtime("ExperimentService")().preflight(config, check_data=check_data)
 
 
 def _should_check_data(args: argparse.Namespace) -> bool:
@@ -82,6 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("start", help="Guide a data-first experiment through setup and review")
+    start.add_argument("--dry-run", action="store_true", help="Stop after review; do not launch training")
 
     doctor = sub.add_parser("doctor", help="检查环境、项目和数据路径")
     doctor.add_argument("--config", type=Path)
@@ -360,6 +377,13 @@ def build_parser() -> argparse.ArgumentParser:
     show = paper_sub.add_parser("show", help="解释论文在 toolbox 中的详细实现")
     show.add_argument("paper_id")
     config = paper_sub.add_parser("config", help="查看论文 YAML 配置")
+    edit = paper_sub.add_parser("edit", help="审核并另存一个论文参数草稿")
+    edit.add_argument("paper_id")
+    edit.add_argument("--profile", choices=("smoke", "reproduction", "experiment"))
+    edit.add_argument("--variant")
+    edit.add_argument("--project-root", type=Path)
+    edit.add_argument("--output", type=Path, required=True, help="另存到新的 YAML（不覆盖）")
+    edit.add_argument("--set", dest="overrides", action="append", default=[], metavar="PATH=VALUE")
     config.add_argument("paper_id")
     config.add_argument("--profile", choices=("smoke", "reproduction"))
     config.add_argument("--variant")
@@ -398,7 +422,7 @@ def _load_source(args: argparse.Namespace) -> tuple[dict[str, Any], Path, Recipe
     config = resolve_config_paths(config, project)
     local_dataset = getattr(args, "local_dataset", None)
     if local_dataset:
-        config = DEFAULT_DATA_SERVICE.apply(config, local_dataset)
+        config = _runtime("DEFAULT_DATA_SERVICE").apply(config, local_dataset)
     return config, config_path, recipe, project
 
 
@@ -643,7 +667,7 @@ def _list_components(args: argparse.Namespace) -> int:
 
 def _validate(args: argparse.Namespace) -> int:
     config, path, _recipe, project = _load_source(args)
-    service = ExperimentService()
+    service = _runtime("ExperimentService")()
     runner = service.preflight(config, check_data=args.check_data)
     print(f"配置有效: {path}")
     print(f"执行器: {runner.name}")
@@ -664,9 +688,12 @@ def _run(args: argparse.Namespace) -> int:
         apply_epoch_override(config, args.epochs)
     if args.no_check_data and not args.dry_run:
         raise ValueError("--no-check-data is only valid together with --dry-run")
-    service = ExperimentService()
+    service = _runtime("ExperimentService")()
     if review:
         service.preflight(config, check_data=False)
+        from lnl_toolbox.parameters import validation_split_policy
+
+        print("Effective validation policy: " + json.dumps(validation_split_policy(config), ensure_ascii=False))
         print("Quick Start phase: rehearsing", flush=True)
     if args.dry_run:
         service.preflight(config, check_data=_should_check_data(args))
@@ -683,14 +710,14 @@ def _run(args: argparse.Namespace) -> int:
         config,
         args.output_dir,
         args.resume,
-        recipe=recipe.id if recipe is not None else None,
+        recipe=recipe.id if recipe is not None else getattr(args, "_reviewed_recipe", None),
     )
     print(f"运行完成: {result}")
     return 0
 
 
 def _resume(args: argparse.Namespace) -> int:
-    result = ExperimentService().resume(args.run_dir, args.checkpoint)
+    result = _runtime("ExperimentService")().resume(args.run_dir, args.checkpoint)
     print(f"resume complete: {result}")
     return 0
 
@@ -701,7 +728,7 @@ def _sweep(args: argparse.Namespace) -> int:
             raise ValueError("provide a sweep directory after 'lnl sweep status'")
         if args.seeds or args.matrix or args.overrides or args.output_dir or args.dry_run:
             raise ValueError("sweep status cannot be combined with planning options")
-        value = sweep_status(args.status_path)
+        value = _runtime("sweep_status")(args.status_path)
         if getattr(args, "format", "human") == "json":
             print(json.dumps(value, ensure_ascii=False))
             return 0
@@ -766,22 +793,22 @@ def _execute_sweep(args: argparse.Namespace):
     config = apply_override_assignments(config, args.overrides)
     if args.no_check_data and not args.dry_run:
         raise ValueError("--no-check-data is only valid together with --dry-run")
-    plan = plan_sweep(
+    plan = _runtime("plan_sweep")(
         config,
         seeds,
         matrix=matrix,
         output_dir=args.output_dir,
         recipe=recipe.id if recipe is not None else None,
     )
-    service = ExperimentService()
+    service = _runtime("ExperimentService")()
     if args.dry_run:
         for planned in plan.runs:
             service.preflight(
-                resolve_planned_config(config, planned),
+                _runtime("resolve_planned_config")(config, planned),
                 check_data=not args.no_check_data,
             )
         return plan, None
-    result = run_sweep(
+    result = _runtime("run_sweep")(
         config,
         seeds,
         matrix=matrix,
@@ -891,7 +918,7 @@ def _print_sweep_plan(plan) -> None:
 
 
 def _compare(args: argparse.Namespace) -> int:
-    comparison = compare_runs(
+    comparison = _runtime("compare_runs")(
         args.path,
         group_by=_comparison_fields(args.group_by),
         require_equal=_comparison_fields(args.require_equal),
@@ -929,14 +956,14 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def _report(args: argparse.Namespace) -> int:
-    comparison = compare_runs(
+    comparison = _runtime("compare_runs")(
         args.path,
         group_by=_comparison_fields(args.group_by),
         require_equal=_comparison_fields(args.require_equal),
         strict=args.strict,
     )
     output_dir = args.output_dir or args.path
-    for path in write_report(comparison, output_dir).values():
+    for path in _runtime("write_report")(comparison, output_dir).values():
         print(path)
     return 1 if args.strict and comparison.get("excluded_runs") else 0
 
@@ -1082,11 +1109,12 @@ def _paper_show(paper: PaperSpec) -> int:
     return 0
 
 
-def _paper_config(args: argparse.Namespace) -> int:
+def _selected_paper_recipe(args: argparse.Namespace):
     root = args.project_root.expanduser().resolve() if args.project_root else None
-    paper = paper_by_id(args.paper_id, root)
+    recipes, papers = load_catalog(root)
+    paper = find_paper(args.paper_id, papers)
     selection, recipe = select_paper_config(
-        paper, profile=args.profile, variant=args.variant, root=root
+        paper, profile=args.profile, variant=args.variant, root=root, recipes=recipes
     )
     if args.variant and not args.profile:
         profiles = sorted({item.profile for item in paper.configs if item.variant == args.variant})
@@ -1096,6 +1124,11 @@ def _paper_config(args: argparse.Namespace) -> int:
                 f"selected {selection.profile} ({recipe.id}). Pass --profile explicitly.",
                 file=sys.stderr,
             )
+    return root, selection, recipe
+
+
+def _paper_config(args: argparse.Namespace) -> int:
+    root, _, recipe = _selected_paper_recipe(args)
     if args.path_only:
         print(recipe.config_path)
         return 0
@@ -1106,6 +1139,16 @@ def _paper_config(args: argparse.Namespace) -> int:
     import yaml
 
     print(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), end="")
+    return 0
+
+
+def _paper_edit(args: argparse.Namespace) -> int:
+    from lnl_toolbox.cli.paper_editor import save_paper_draft
+
+    _, selection, recipe = _selected_paper_recipe(args)
+    output = save_paper_draft(load_recipe_config(recipe, check_parameters=True), args.overrides, args.output,
+                              recipe=recipe.id)
+    print(f"Draft for {recipe.id} ({selection.profile}/{selection.variant}): {output}")
     return 0
 
 
@@ -1173,7 +1216,7 @@ def _compose_check(args: argparse.Namespace) -> int:
     path = args.config.expanduser().resolve()
     project = find_project_root(path, root)
     config = resolve_config_paths(load_yaml(path), project)
-    summary = validate_composition(config)
+    summary = _runtime("validate_composition")(config)
     print(f"组合有效：{path}")
     _print_composition_summary(summary)
     print("下一步：")
@@ -1203,7 +1246,7 @@ def _compose_create(args: argparse.Namespace) -> int:
     source = load_yaml(recipe.config_path)
     project = find_project_root(recipe.config_path, root)
     if recipe.runner == "supervised":
-        composed = apply_overrides(
+        composed = _runtime("apply_overrides")(
             source,
             loss=args.loss,
             selector=args.selector,
@@ -1214,12 +1257,12 @@ def _compose_create(args: argparse.Namespace) -> int:
             cdr_noise_rate=args.cdr_noise_rate,
             l1_decay=args.l1_decay,
         )
-        summary = validate_composition(resolve_config_paths(composed, project))
+        summary = _runtime("validate_composition")(resolve_config_paths(composed, project))
     else:
         composed = source
         validate_config(resolve_config_paths(composed, project))
         summary = None
-    destination = write_composed_config(composed, args.output)
+    destination = _runtime("write_composed_config")(composed, args.output)
     print(f"已生成新配置：{destination}")
     print(f"基础 recipe：{recipe.id}")
     if summary is not None:
@@ -1307,7 +1350,7 @@ def _print_dataset_table(reports) -> None:
 
 
 def _data_command(args: argparse.Namespace) -> int:
-    service = DEFAULT_DATA_SERVICE
+    service = _runtime("DEFAULT_DATA_SERVICE")
     if args.data_command == "list":
         reports = service.list_datasets()
         if args.format == "json":
@@ -1431,7 +1474,7 @@ def _data_command(args: argparse.Namespace) -> int:
 def _methods_command(args: argparse.Namespace) -> int:
     if args.methods_command != "compatible":
         raise ValueError(f"unknown methods command: {args.methods_command}")
-    results = ExperimentService().list_compatible_methods(
+    results = _runtime("ExperimentService")().list_compatible_methods(
         args.dataset,
         method_noise_rate_prior=args.noise_rate_prior,
     )
@@ -1575,10 +1618,14 @@ def _ports_command(args: argparse.Namespace) -> int:
     return cleanup_ports(args.ports, dry_run=args.dry_run)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, _reviewed_recipe: str | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "start":
+            from lnl_toolbox.cli.quick_start import start
+
+            return start(dry_run=args.dry_run)
         if args.command == "doctor":
             return _doctor(args)
         if args.command == "list":
@@ -1586,6 +1633,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate":
             return _validate(args)
         if args.command == "run":
+            args._reviewed_recipe = _reviewed_recipe
             return _run(args)
         if args.command == "resume":
             return _resume(args)
@@ -1614,6 +1662,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "papers":
             if args.paper_command == "list":
                 return _paper_list(args)
+            if args.paper_command == "edit":
+                return _paper_edit(args)
             if args.paper_command == "show":
                 return _paper_show(paper_by_id(args.paper_id))
             return _paper_config(args)

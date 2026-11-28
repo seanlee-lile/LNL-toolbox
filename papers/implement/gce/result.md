@@ -2,7 +2,9 @@
 
 ## 复现声明
 
-- 原文：`papers/03_robust_loss/12_gce_neurips2018.pdf`
+- 原文：[NeurIPS 2018 proceedings](https://proceedings.neurips.cc/paper/2018/hash/f2925f97bc13ad2852a7a551802feea0-Abstract.html)。
+- 本页为存档单次结果，不是本次独立复核。记录由提交 `35c81bb` 引入；
+  文档提交不等于已确认的实际运行 commit。下列产物路径用于追溯，不随源码分发。
 - 当前范围：CIFAR-10、closed-set uniform/symmetric noise `0.2`、标准 `Lq`、单次运行。
 - 不在范围：Truncated GCE、其他噪声率、class-dependent/open-set、CIFAR-100、Fashion-MNIST、5 次重复。
 - 因此本实验最多达到“单次复现”，不能复现论文标准差。
@@ -36,8 +38,10 @@
 
 完整配置：
 
-- Smoke：`configs/experiment/gce_cifar10_noise02_smoke.yaml`
-- 正式：`configs/experiment/gce_cifar10_noise02_reproduction.yaml`
+- 当前查找：`lnl papers config gce --profile reproduction --path-only`；
+  相关稳定 ID 为 `gce-cifar10-noise02-smoke` 和 `gce-cifar10-noise02-reproduction`。
+- 历史命名：`configs/experiment/gce_cifar10_noise02_smoke.yaml` 与
+  `configs/experiment/gce_cifar10_noise02_reproduction.yaml`，仅用于记录旧路径。
 
 ## 已知实现差异
 

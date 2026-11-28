@@ -279,6 +279,28 @@ class _dss_DSSSelectorStateTest(unittest.TestCase):
 # --- merged from test_dss.py ---
 class _dss_DSSObjectiveTest(unittest.TestCase):
 
+    def test_sparse_identity_is_checkpoint_bound_and_dense_layout_stays_legacy(self):
+        dense = DSSObjective(2, 3, 4, warmup_epochs=2)
+        self.assertNotIn("sample_ids_digest", dense.state_dict())
+        DSSObjective(2, 3, 4, warmup_epochs=2).load_state_dict(dense.state_dict())
+        sparse = DSSObjective(2, 3, 4, warmup_epochs=2)
+        sparse.bind_sample_ids(torch.tensor([97, 41]))
+        equivalent = DSSObjective(2, 3, 4, warmup_epochs=2)
+        equivalent.bind_sample_ids(torch.tensor([41, 97]))
+        dense.on_cycle_start(RunState(cycle=0))
+        sparse.on_cycle_start(RunState(cycle=0))
+        inputs = dict(logits=torch.tensor([[0.1, 0.4, 0.5], [0.3, 0.8, 0.2]]),
+                      noisy_targets=torch.tensor([1, 2]), base_loss=None, metadata={"epoch": 0})
+        mapped = sparse.compute(sample_indices=torch.tensor([97, 41]), **inputs)
+        unmapped = dense.compute(sample_indices=torch.tensor([1, 0]), **inputs)
+        torch.testing.assert_close(mapped.objective, unmapped.objective)
+        equivalent.load_state_dict(sparse.state_dict())
+        self.assertEqual(equivalent.state_dict()["sample_ids_digest"], sparse.state_dict()["sample_ids_digest"])
+        with self.assertRaisesRegex(ValueError, "outside"):
+            sparse.compute(sample_indices=torch.tensor([97, 999]), **inputs)
+        with self.assertRaisesRegex(ValueError, "mapping mismatch"):
+            equivalent.load_state_dict(dense.state_dict())
+
     def test_objective_uses_batch_mean_but_reports_selected_mean(self) -> None:
         objective = DSSObjective(2, 2, 2, warmup_epochs=0, mda=False, ccs=False)
         objective.selector.selected[:] = torch.tensor([True, False])

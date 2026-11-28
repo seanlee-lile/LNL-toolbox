@@ -9,6 +9,11 @@ reproduction. The paper leaves several runtime choices unspecified.
 
 ## Default paper-equation flow
 
+The batch graph consumes current features and its indexed soft-label history
+persists across epochs, so this is a stateful runner rather than a stateless
+selector. Resume preserves the history and sample mapping; an empty hard
+selection still records the observed history without an optimizer update.
+
 ```text
 current noisy mini-batch
 -> one model forward producing logits and penultimate embeddings

@@ -1,53 +1,43 @@
 """Framework contracts that do not depend on a task, model library, or LNL method."""
 
-from .algorithm import Algorithm
-from .batch import Batch
-from .component import Component, Stateful
-from .context import ExperimentContext
-from .evaluator import Evaluator
-from .result import (
-    Artifact,
-    CandidateLabelResult,
-    PseudoLabelResult,
-    SoftTargetResult,
-    StepResult,
-)
-from .state import RunState
-from .objectives import ObjectiveConsumer, ObjectiveResult
-from .storage import ArtifactRef, ArtifactSink, Checkpoint, CheckpointStore
-from .targets import (
-    CandidateSetProvider,
-    ComplementaryLabelResult,
-    LabelProvider,
-    PseudoLabelProvider,
-    SoftTargetProvider,
-    TargetInput,
-)
+from importlib import import_module
 
-__all__ = [
-    "Algorithm",
-    "Artifact",
-    "ArtifactRef",
-    "ArtifactSink",
-    "CandidateLabelResult",
-    "CandidateSetProvider",
-    "Batch",
-    "Component",
-    "Checkpoint",
-    "CheckpointStore",
-    "Evaluator",
-    "ExperimentContext",
-    "ComplementaryLabelResult",
-    "LabelProvider",
-    "ObjectiveConsumer",
-    "ObjectiveResult",
-    "PseudoLabelProvider",
-    "PseudoLabelResult",
-    "RunState",
-    "ObjectiveConsumer",
-    "Stateful",
-    "SoftTargetProvider",
-    "SoftTargetResult",
-    "StepResult",
-    "TargetInput",
-]
+_EXPORTS = {
+    "Algorithm": ".algorithm",
+    "Batch": ".batch",
+    "Component": ".component",
+    "Stateful": ".component",
+    "ExperimentContext": ".context",
+    "Evaluator": ".evaluator",
+    "Artifact": ".result",
+    "CandidateLabelResult": ".result",
+    "PseudoLabelResult": ".result",
+    "SoftTargetResult": ".result",
+    "StepResult": ".result",
+    "RunState": ".state",
+    "ObjectiveConsumer": ".objectives",
+    "ObjectiveResult": ".objectives",
+    "ArtifactRef": ".storage",
+    "ArtifactSink": ".storage",
+    "Checkpoint": ".storage",
+    "CheckpointStore": ".storage",
+    "CandidateSetProvider": ".targets",
+    "ComplementaryLabelResult": ".targets",
+    "LabelProvider": ".targets",
+    "PseudoLabelProvider": ".targets",
+    "SoftTargetProvider": ".targets",
+    "TargetInput": ".targets",
+}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(_EXPORTS[name], __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | _EXPORTS.keys())

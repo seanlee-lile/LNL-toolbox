@@ -234,6 +234,8 @@ def run_binary_experiment(
         rows.append(row)
         web_row = {"event": "epoch", **row, "epoch": epoch + 1}
         web_rows.append(web_row)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+        emit_epoch_progress(web_row, stage="main", epoch=epoch + 1, total=epochs)
         metrics_path.write_text(
             "".join(json.dumps(item, sort_keys=True) + "\n" for item in web_rows),
             encoding="utf-8",

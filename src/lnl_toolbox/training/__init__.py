@@ -1,33 +1,36 @@
-from .checkpoint import load_checkpoint, save_checkpoint
-from .experiment import run_experiment
-from .service import ExperimentService
-from .sweep import SweepResult, run_sweep
-from .snapshots import (
-    FeatureSnapshot,
-    collect_feature_snapshot,
-    collect_posterior_snapshot,
-    pretrain_noisy_classifier,
-)
-from .early_stopping import EarlyStopping
-from .artifacts import ArtifactRef, ArtifactStore
-from .pipeline import PipelineArtifacts, PipelinePhase, PipelineState, StandardNoisyERMPipeline
+"""Public training API; defer training dependencies until a symbol is requested."""
 
-__all__ = [
-    "load_checkpoint",
-    "save_checkpoint",
-    "run_experiment",
-    "ExperimentService",
-    "SweepResult",
-    "run_sweep",
-    "collect_posterior_snapshot",
-    "FeatureSnapshot",
-    "collect_feature_snapshot",
-    "pretrain_noisy_classifier",
-    "EarlyStopping",
-    "ArtifactRef",
-    "ArtifactStore",
-    "PipelineArtifacts",
-    "StandardNoisyERMPipeline",
-    "PipelinePhase",
-    "PipelineState",
-]
+from importlib import import_module
+
+_EXPORTS = {
+    "load_checkpoint": ".checkpoint",
+    "save_checkpoint": ".checkpoint",
+    "run_experiment": ".experiment",
+    "ExperimentService": ".service",
+    "SweepResult": ".sweep",
+    "run_sweep": ".sweep",
+    "FeatureSnapshot": ".snapshots",
+    "collect_feature_snapshot": ".snapshots",
+    "collect_posterior_snapshot": ".snapshots",
+    "pretrain_noisy_classifier": ".snapshots",
+    "EarlyStopping": ".early_stopping",
+    "ArtifactRef": ".artifacts",
+    "ArtifactStore": ".artifacts",
+    "PipelineArtifacts": ".pipeline",
+    "PipelinePhase": ".pipeline",
+    "PipelineState": ".pipeline",
+    "StandardNoisyERMPipeline": ".pipeline",
+}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(_EXPORTS[name], __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | _EXPORTS.keys())

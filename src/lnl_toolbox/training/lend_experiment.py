@@ -353,7 +353,8 @@ def run_lend_experiment(config: dict[str, Any], output_dir: str | Path | None = 
                                 scheduler=scheduler, **kwargs)
             metrics_file.write(json.dumps(row) + "\n")
             metrics_file.flush()
-            print(json.dumps(row), flush=True)
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress(row, stage="main", epoch=epoch + 1, total=epochs)
             actual_epochs = epoch + 1
             if stopping.update(row):
                 break

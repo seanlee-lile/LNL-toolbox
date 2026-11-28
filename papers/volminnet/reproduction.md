@@ -24,6 +24,12 @@ results. The author's released code uses `log(abs(det(T)))`, while
 this implementation deliberately follows the paper-facing positive-logdet
 contract and rejects non-positive determinants.
 
+Use the row convention `T[i,j] = P(noisy=j | clean=i)`, so
+`noisy_prob = clean_prob @ T`. The noisy-validation loss selects the
+paired classifier and transition checkpoint. `--epochs N` changes
+`trainer.epochs` for this one joint stage. The archived standalone VolMin
+workflow is not an input requirement for VolMinNet.
+
 ## Commands
 
 ```powershell

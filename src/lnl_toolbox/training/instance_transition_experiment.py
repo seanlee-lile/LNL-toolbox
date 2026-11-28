@@ -361,6 +361,8 @@ def _run_pdl_official_phases(
                 rows.append(row)
                 handle.write(json.dumps(row) + "\n")
                 handle.flush()
+                from lnl_toolbox.training.progress import emit_epoch_progress
+                emit_epoch_progress(row, stage=phase, epoch=local_epoch + 1, total=phase_length)
                 if phase == "correction" and selection["accuracy"] > phase_best_accuracy:
                     phase_best_accuracy = selection["accuracy"]
                     phase_best_state = {
@@ -725,6 +727,8 @@ def run_instance_transition_experiment(
             rows.append(row)
             handle.write(json.dumps(row) + "\n")
             handle.flush()
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress(row, stage="main", epoch=epoch + 1, total=epochs)
             if scheduler is not None:
                 scheduler.step()
             if selection["accuracy"] > best_accuracy:

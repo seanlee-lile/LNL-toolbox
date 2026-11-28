@@ -11,13 +11,24 @@
     const labels = {starting: "正在启动", running: "训练中", completed: "已完成", failed: "训练失败", cancelled: "已取消"};
     const parts = [labels[training.state] || training.state];
     if (training.stage) parts.push("阶段：" + training.stage);
+    if (training.fold_number != null) {
+      parts.push("fold " + training.fold_number + (training.total_folds ? "/" + training.total_folds : ""));
+    }
     if (training.completed_epoch != null) {
       const total = training.total_epochs == null ? "" : "/" + training.total_epochs;
-      parts.push("最近完成 epoch：" + training.completed_epoch + total);
+      parts.push((training.budget_scope === "stage" ? "阶段 epoch：" : "最近完成 epoch：") +
+        training.completed_epoch + total);
     } else if (training.total_epochs != null) {
       parts.push("总 epoch：" + training.total_epochs);
     }
     if (training.warning) parts.push("状态读取提示：" + training.warning);
+    if (training.epoch_seconds != null) parts.push("本轮 " + training.epoch_seconds.toFixed(1) + " s");
+    if (training.eta_seconds != null) parts.push("本阶段估计剩余 " + Math.ceil(training.eta_seconds) + " s");
+    if (training.displayed_accuracy != null && training.accuracy_split) {
+      const splits = {clean_validation: "干净验证", noisy_validation: "带噪验证", validation: "验证", test: "测试"};
+      parts.push((splits[training.accuracy_split] || training.accuracy_split) + "准确率 " +
+        (training.displayed_accuracy * 100).toFixed(2) + "%");
+    }
     return parts.join(" · ");
   }
 

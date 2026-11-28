@@ -240,7 +240,10 @@ def run_cnlcu_experiment(config: dict[str, Any], output_dir: str | Path | None =
             save_checkpoint(run_dir / "last.pt", algorithm, state, epoch, config, scheduler=None, **kwargs)
             if improved:
                 save_checkpoint(run_dir / "best.pt", algorithm, state, epoch, config, scheduler=None, **kwargs)
-            metrics_file.write(json.dumps(row) + "\n"); metrics_file.flush(); print(json.dumps(row), flush=True)
+            metrics_file.write(json.dumps(row) + "\n")
+            metrics_file.flush()
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress(row, stage="main", epoch=epoch + 1, total=epochs)
             if stopping.update(row):
                 break
         best_payload = read_checkpoint(run_dir / "best.pt", device)

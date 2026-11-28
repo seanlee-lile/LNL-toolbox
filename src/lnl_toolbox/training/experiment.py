@@ -704,7 +704,23 @@ def run_supervised_experiment(
         config["parameter_update"]
     )
     optimizer = build_optimizer(model, config["optimizer"])
-    pipeline = build_builtin_pipeline(config.get("pipeline"))
+    pipeline_config = config.get("pipeline")
+    dss_ids = None
+    objective_config = (pipeline_config or {}).get("objective_consumer") or {}
+    if str(objective_config.get("name", "")).strip().lower() == "dss":
+        source_ids = np.sort(prepared.train_split.global_indices)
+        capacity = int(objective_config.get("num_samples", source_ids.size))
+        if not np.array_equal(source_ids, np.arange(source_ids.size)) or (
+            prepared.train_indices.size and int(prepared.train_indices.max()) >= capacity
+        ):
+            dss_ids = torch.as_tensor(prepared.train_indices, dtype=torch.long)
+            pipeline_config = {
+                **pipeline_config,
+                "objective_consumer": {**objective_config, "num_samples": dss_ids.numel()},
+            }
+    pipeline = build_builtin_pipeline(pipeline_config)
+    if dss_ids is not None:
+        pipeline.objective_consumer.bind_sample_ids(dss_ids)
     from lnl_toolbox.noise.estimators import AnchorTransitionEstimator
 
     estimated_correction = (
@@ -1032,7 +1048,13 @@ def run_supervised_experiment(
                 write_training_curves_svg(
                     curve_rows_for_svg, run_dir / "training_curves.svg"
                 )
-            print(json.dumps(row), flush=True)
+            print(json.dumps({
+                **row, "stage_epoch": epoch + 1, "total_epochs": epochs,
+                "epoch_seconds": time.perf_counter() - epoch_started,
+                **({f"{validation_target_source}_validation_accuracy": validation["accuracy"]}
+                   if validation is not None and validation_target_source in {"clean", "noisy"}
+                   else {}),
+            }), flush=True)
             active_stopping = warmup_stopping if dss_in_warmup else stage_stopping
             if active_stopping.observe(row, {"model": model, "optimizer": optimizer, "scheduler": scheduler}):
                 if dss_in_warmup:

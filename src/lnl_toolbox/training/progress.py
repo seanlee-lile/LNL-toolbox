@@ -3,10 +3,30 @@ from __future__ import annotations
 """Dependency-free terminal progress and SVG curves for long experiments."""
 
 from collections.abc import Mapping, Sequence
+import json
 import math
 from pathlib import Path
 import sys
 from typing import TextIO
+
+
+def emit_epoch_progress(
+    row: Mapping[str, object],
+    *,
+    stage: str,
+    epoch: int,
+    total: int,
+    seconds: float | None = None,
+    fold_index: int | None = None,
+    folds: int | None = None,
+) -> None:
+    """Publish stage-local telemetry without changing the persisted metric row."""
+    value = {**row, "stage": stage, "stage_epoch": epoch, "total_epochs": total}
+    if seconds is not None:
+        value["epoch_seconds"] = seconds
+    if fold_index is not None and folds is not None:
+        value.update(fold_index=fold_index, total_folds=folds)
+    print(json.dumps(value, sort_keys=True), flush=True)
 
 
 class TerminalTrainingProgress:

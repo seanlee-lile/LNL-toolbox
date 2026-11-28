@@ -1,68 +1,53 @@
-from .binary_benchmarks import BinaryBenchmark, load_binary_npz
-from .cifar import (
-    CifarData,
-    default_data_root,
-    load_cifar10,
-    load_cifar100,
-    summarize_cifar,
-)
-from .contracts import (
-    DataProtocol,
-    DataRequirements,
-    DataRole,
-    DataSpec,
-    DatasetAdapter,
-    DatasetIdentity,
-    InputSpec,
-    NoiseDescriptor,
-    RawDatasetSplit,
-    Sample,
-    SampleKey,
-    UnsupportedDatasetSplitError,
-)
-from .local_catalog import LocalDatasetCatalog, LocalDatasetRecord
-from .curriculum import MentorFeatureDataset, MentorFeatureRecord
-from .neighbors import NeighborGraphArtifact
-from .noisy_dataset import NoisyTargetDataset
-from .preprocessing import BinaryPreprocessingConfig, BinaryPreprocessor
-from .registry import DatasetRegistry
-from .semi_supervised import SemiSupervisedBatch
-from .torch_cifar import TorchCifarDataset, build_cifar_transform, stratified_split
-from .views import IndexedDatasetView, InputViewDataset
+"""Public data API; defer training dependencies until a symbol is requested."""
 
-__all__ = [
-    "BinaryBenchmark",
-    "BinaryPreprocessingConfig",
-    "BinaryPreprocessor",
-    "CifarData",
-    "DataProtocol",
-    "DataRequirements",
-    "DataRole",
-    "DataSpec",
-    "DatasetAdapter",
-    "DatasetIdentity",
-    "DatasetRegistry",
-    "IndexedDatasetView",
-    "InputViewDataset",
-    "InputSpec",
-    "MentorFeatureDataset",
-    "MentorFeatureRecord",
-    "NeighborGraphArtifact",
-    "NoisyTargetDataset",
-    "NoiseDescriptor",
-    "RawDatasetSplit",
-    "LocalDatasetCatalog",
-    "LocalDatasetRecord",
-    "Sample",
-    "SampleKey",
-    "UnsupportedDatasetSplitError",
-    "SemiSupervisedBatch",
-    "TorchCifarDataset",
-    "build_cifar_transform",
-    "default_data_root",
-    "load_binary_npz",
-    "load_cifar10",
-    "load_cifar100",
-    "stratified_split",
-    "summarize_cifar",
-]
+from importlib import import_module
+
+_EXPORTS = {
+    "BinaryBenchmark": ".binary_benchmarks",
+    "load_binary_npz": ".binary_benchmarks",
+    "CifarData": ".cifar",
+    "default_data_root": ".cifar",
+    "load_cifar10": ".cifar",
+    "load_cifar100": ".cifar",
+    "summarize_cifar": ".cifar",
+    "DataProtocol": ".contracts",
+    "DataRequirements": ".contracts",
+    "DataRole": ".contracts",
+    "DataSpec": ".contracts",
+    "DatasetAdapter": ".contracts",
+    "DatasetIdentity": ".contracts",
+    "InputSpec": ".contracts",
+    "NoiseDescriptor": ".contracts",
+    "RawDatasetSplit": ".contracts",
+    "Sample": ".contracts",
+    "SampleKey": ".contracts",
+    "UnsupportedDatasetSplitError": ".contracts",
+    "LocalDatasetCatalog": ".local_catalog",
+    "LocalDatasetRecord": ".local_catalog",
+    "MentorFeatureDataset": ".curriculum",
+    "MentorFeatureRecord": ".curriculum",
+    "NeighborGraphArtifact": ".neighbors",
+    "NoisyTargetDataset": ".noisy_dataset",
+    "BinaryPreprocessingConfig": ".preprocessing",
+    "BinaryPreprocessor": ".preprocessing",
+    "DatasetRegistry": ".registry",
+    "SemiSupervisedBatch": ".semi_supervised",
+    "TorchCifarDataset": ".torch_cifar",
+    "build_cifar_transform": ".torch_cifar",
+    "stratified_split": ".torch_cifar",
+    "IndexedDatasetView": ".views",
+    "InputViewDataset": ".views",
+}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(_EXPORTS[name], __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | _EXPORTS.keys())

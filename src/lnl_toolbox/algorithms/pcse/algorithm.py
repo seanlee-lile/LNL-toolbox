@@ -325,6 +325,18 @@ class PCSEAlgorithm:
     def _append_metrics(self, row: Mapping[str, Any]) -> None:
         with self.metrics_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(row), sort_keys=True) + "\n")
+        if row.get("event") == "epoch":
+            from lnl_toolbox.training.progress import emit_epoch_progress
+
+            stage = row.get("stage") or row.get("phase")
+            budgets = {
+                "pretraining": self.method_config.pretraining.epochs,
+                "transition": (self.method_config.transition_backend_config or {}).get("epochs"),
+                "ensemble": self.method_config.ensemble.epochs,
+            }
+            total = budgets.get(stage)
+            if isinstance(total, int) and total > 0:
+                emit_epoch_progress(row, stage=str(stage), epoch=int(row["epoch"]), total=total)
 
     def _validate_best_checkpoint(self, *, required: bool) -> None:
         if not required:

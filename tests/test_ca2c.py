@@ -38,6 +38,20 @@ class _ca2c_CA2CTest(unittest.TestCase):
         restored = CandidateMemory.from_state_dict(memory.state_dict())
         self.assertTrue(torch.equal(restored.counts, memory.counts))
 
+    def test_memory_restore_owns_detached_cpu_state(self) -> None:
+        for device in ['cpu', *(['cuda'] if torch.cuda.is_available() else [])]:
+            with self.subTest(device=device):
+                indices = torch.tensor([8, 3], device=device)
+                counts = torch.tensor([[1.0, 0.0], [0.0, 2.0]], device=device, requires_grad=True)
+                restored = CandidateMemory.from_state_dict({'global_indices': indices, 'counts': counts})
+                self.assertEqual(restored.global_indices.device.type, 'cpu')
+                self.assertEqual(restored.counts.device.type, 'cpu')
+                self.assertFalse(restored.counts.requires_grad)
+                restored.update_(torch.tensor([8], device=device), torch.tensor([[False, True]], device=device))
+                torch.testing.assert_close(restored.targets(torch.tensor([8], device=device)),
+                                           torch.tensor([[0.5, 0.5]], device=device))
+                self.assertEqual(counts.detach().cpu().tolist(), [[1.0, 0.0], [0.0, 2.0]])
+
     def test_memory_confidence_is_class_wise_m_over_max_m(self) -> None:
         memory = CandidateMemory.create(torch.tensor([4]), 3)
         memory.counts[0] = torch.tensor([3.0, 1.0, 0.0])

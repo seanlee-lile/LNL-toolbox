@@ -416,7 +416,8 @@ def run_volminnet_experiment(
             best_payload = dict(payload)
             best_payload["checkpoint_role"] = "best_evaluation"
             atomic_save(best_payload, run_dir / "best.pt")
-        print(json.dumps(row), flush=True)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+        emit_epoch_progress(row, stage="transition", epoch=epoch + 1, total=epochs)
         if stopping.update(row):
             break
 

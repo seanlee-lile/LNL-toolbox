@@ -18,6 +18,168 @@ from lnl_toolbox.cli import main as main_cli
 from lnl_toolbox.cli import train as train_cli
 
 
+class TerminalQuickStartTest(unittest.TestCase):
+    def test_lightweight_entry_points_do_not_import_torch_or_training_service(self):
+        import subprocess
+        import sys
+
+        script = """
+import contextlib, io, sys
+from lnl_toolbox.cli.main import main
+with contextlib.redirect_stdout(io.StringIO()):
+    try:
+        main(["--help"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    for command in (["list", "experiments"], ["papers", "list"]):
+        assert main(command) == 0
+assert "torch" not in sys.modules
+assert "lnl_toolbox.training.experiment" not in sys.modules
+assert "lnl_toolbox.training.service" not in sys.modules
+"""
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_paper_editor_profiles_and_saves_without_overwriting(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from lnl_toolbox.catalog import load_yaml
+        from lnl_toolbox.cli.main import main
+
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "draft file.yaml"
+            argv = ["papers", "edit", "gce", "--profile", "smoke",
+                    "--output", str(output), "--set", "optimizer.lr=0.01"]
+            self.assertEqual(main(argv), 0)
+            self.assertEqual(load_yaml(output)["optimizer"]["lr"], 0.01)
+            first = output.read_bytes()
+            self.assertNotEqual(main(argv), 0)
+            self.assertEqual(output.read_bytes(), first)
+
+    def test_draft_targets_stage_paths_and_preserves_source(self):
+        from lnl_toolbox.catalog import load_yaml, recipe_by_id
+        from lnl_toolbox.cli.paper_editor import PaperDraft
+
+        recipe = recipe_by_id("mc-ldce-cifar10-reproduction")
+        config = load_yaml(recipe.config_path)
+        original = config["transition"]["epochs"]
+        draft = PaperDraft(config, recipe=recipe.id)
+        draft.edit("transition.epochs", "15")
+        with self.assertRaisesRegex(ValueError, "strictly increasing"):
+            draft.edit("transition.scheduler.milestones", "[12,8]")
+        draft.edit("transition.scheduler.milestones", "[7,10]")
+        self.assertEqual(draft.argv, ["--set", "transition.epochs=15",
+                                      "--set", "transition.scheduler.milestones=[7,10]"])
+        draft.undo()
+        self.assertEqual(draft.argv, ["--set", "transition.epochs=15"])
+        self.assertEqual(config["transition"]["epochs"], original)
+
+    def test_review_and_training_receive_same_effective_yaml(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from lnl_toolbox.cli.quick_start import start
+        from lnl_toolbox.catalog import load_yaml, recipe_by_id
+
+        service = SimpleNamespace(
+            artifact_root=Path("folder with spaces"),
+            data_service=SimpleNamespace(list_datasets=lambda: [SimpleNamespace(name="clothes")]),
+            noise_options=lambda _: {"options": [{"key": "native"}]},
+            method_options=lambda *args: [SimpleNamespace(paper_id="gce", status="ready")],
+            build_plan=lambda **kwargs: SimpleNamespace(
+                recipe_id=None, generated_config_path="generated config.yaml", status="ready",
+                plan_id="exp", summary="adapted draft",
+            ),
+        )
+        inputs = iter(["clothes", "native", "gce", "optimizer.lr=0.2", "undo",
+                       "optimizer.lr=0.03", "", "run"])
+        seen = []
+        source = recipe_by_id("gce-cifar10-noise02-smoke")
+        def dispatch(argv):
+            self.assertEqual(load_yaml(Path(argv[argv.index("--config") + 1]))["optimizer"]["lr"], 0.03)
+            seen.append(argv)
+            return 0
+
+        with patch("lnl_toolbox.cli.main._load_source",
+                   return_value=(load_yaml(source.config_path), source.config_path, source, Path.cwd())):
+            self.assertEqual(start(service=service, read=lambda _: next(inputs), write=lambda _: None,
+                                   dispatch=dispatch), 0)
+        self.assertEqual(seen[0], [*seen[1], "--dry-run", "--check-data", "--review"])
+        self.assertNotIn("generated config.yaml", seen[1])
+        self.assertIn("--project-root", seen[1])
+
+    def test_exact_guided_plan_preserves_recipe_and_requires_paper_confirmation(self):
+        from types import SimpleNamespace
+        from lnl_toolbox.catalog import load_yaml, recipe_by_id
+        from lnl_toolbox.cli.quick_start import start
+
+        source = recipe_by_id("gce-cifar10-noise02-reproduction")
+        config = load_yaml(source.config_path)
+        service = SimpleNamespace(
+            artifact_root=Path("artifacts"),
+            data_service=SimpleNamespace(list_datasets=lambda: [SimpleNamespace(name="fixture")]),
+            noise_options=lambda _: {"options": [{"key": "native"}]},
+            method_options=lambda *args: [SimpleNamespace(paper_id="gce", status="ready")],
+            build_plan=lambda **kwargs: SimpleNamespace(recipe_id=source.id, status="ready",
+                                                       plan_id="exact", summary="exact recipe"),
+        )
+        for commands, expected_ack in ((["", "run"], False),
+                                       (["loss.q=0.6", "", "", "undo", "", "run"], False),
+                                       (["loss.q=0.6", "", "accept", "run"], True)):
+            with self.subTest(commands=commands):
+                seen, output = [], []
+                inputs = iter(["fixture", "native", "gce", *commands])
+                def dispatch(argv):
+                    effective = (load_yaml(Path(argv[argv.index("--config") + 1]))
+                                 if "--config" in argv else config)
+                    seen.append((argv, effective))
+                    return 0
+                with patch("lnl_toolbox.cli.main._load_source",
+                           return_value=(config, source.config_path, source, Path.cwd())):
+                    self.assertEqual(start(service=service, read=lambda _: next(inputs),
+                                           write=output.append, dispatch=dispatch), 0)
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[0][1], seen[1][1])
+                self.assertEqual(seen[1][1]["data"], config["data"])
+                if expected_ack:
+                    record = seen[1][1]["meta"]["web_parameter_record"]
+                    self.assertTrue(record["paper_change_acknowledged"])
+                    self.assertIn("Paper parameter loss.q: 0.7 -> 0.6", output)
+                else:
+                    self.assertIn("--recipe", seen[1][0])
+
+    def test_real_planner_and_cli_dry_run_do_not_create_run(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from lnl_toolbox.cli.quick_start import start
+        from lnl_toolbox.data.local_catalog import LocalDatasetCatalog
+        from lnl_toolbox.data.registry import DatasetRegistry
+        from lnl_toolbox.quickstart.service import QuickStartService
+        from lnl_toolbox.training.data_service import DataService
+        from tests.test_quickstart_service import _FakeTenClassImageAdapter
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = DataService(DatasetRegistry((_FakeTenClassImageAdapter(),)),
+                               LocalDatasetCatalog(root / "dataset catalog.json"))
+            data.register("local-cifar", "cifar10", {"root": str(root)})
+            data.inspect("local-cifar")
+            service = QuickStartService(data, artifact_root=root / "quick start")
+            responses = iter(["local-cifar", "clean", "gce", "optimizer.lr=0.03", ""])
+            out = StringIO()
+            with patch("lnl_toolbox.cli.main.DEFAULT_DATA_SERVICE", data), patch(
+                "lnl_toolbox.cli.main.ExperimentService", return_value=service.experiment_service
+            ), redirect_stdout(out):
+                self.assertEqual(start(service=service, read=lambda _: next(responses),
+                                       dry_run=True), 0, out.getvalue())
+            self.assertIn("Draft overrides: optimizer.lr=0.03", out.getvalue())
+            self.assertFalse((service.artifact_root / "runs").exists())
+            self.assertEqual(len(list((service.artifact_root / "configs").glob("*.yaml"))), 1)
+
+
 class DoctorResourceOriginTest(unittest.TestCase):
     def test_doctor_uses_only_the_running_codes_resource_origin(self):
         root = catalog.repository_root()

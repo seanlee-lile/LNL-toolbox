@@ -50,6 +50,11 @@ evidence that it satisfies a consumer contract.
 
 ## Resume acceptance
 
+`last.pt` is the supported Resume role. `--epochs N` changes only
+`upm.main.epochs`; the separate Stage-1 budget is not changed. The main
+stage trains from a fresh classifier with stable-indexed eta state and does
+not use clean test labels for updates.
+
 Resume validates method/config identity, NoiseManifest identity, stable sample
 mapping, Stage-1 best checkpoint identity, psi snapshot hash and provenance,
 and complete eta/update-count state. Missing or damaged psi after `PSI_READY`

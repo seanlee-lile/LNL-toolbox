@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import json
+import math
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -34,6 +35,13 @@ class TrainingSnapshot:
     warning: str | None = None
     completed_step: int | None = None
     total_steps: int | None = None
+    epoch_seconds: float | None = None
+    eta_seconds: float | None = None
+    displayed_accuracy: float | None = None
+    accuracy_split: str | None = None
+    budget_scope: str | None = None
+    fold_number: int | None = None
+    total_folds: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
@@ -143,7 +151,7 @@ def _structured_stdout(lines: Iterable[str]) -> list[dict[str, Any]]:
 
 
 def _stage(row: dict[str, Any]) -> str | None:
-    phase = row.get("phase")
+    phase = row.get("stage") or row.get("phase")
     if isinstance(phase, str) and phase:
         return phase
     event = row.get("event")
@@ -167,12 +175,20 @@ def training_snapshot(
     if context is None:
         return None
     rows, warning = _metric_rows(context.run_dir)
+    stdout_rows = _structured_stdout(lines)
     source = "metrics" if rows else "stdout"
     if not rows:
-        rows = _structured_stdout(lines)
+        rows = stdout_rows
     latest = rows[-1] if rows else {}
+    progress = stdout_rows[-1] if stdout_rows else {}
+    if (running and "stage_epoch" in progress
+            and progress.get("epoch") == latest.get("epoch")
+            and all(progress.get(key) == latest.get(key) for key in ("phase", "arm"))
+            and (progress.get("event") == latest.get("event") or "event" not in latest)
+            and (not latest.get("stage") or progress.get("stage") == latest["stage"])):
+        latest = {**latest, **progress}
     stage = _stage(latest)
-    epoch = latest.get("epoch")
+    epoch = latest.get("stage_epoch", latest.get("epoch"))
     completed_epoch = int(epoch) if isinstance(epoch, int) else None
     completed_step = next((row["global_step"] for row in reversed(rows) if isinstance(row.get("global_step"), int)), None)
     if running:
@@ -185,14 +201,49 @@ def training_snapshot(
         state = "failed"
     else:
         state = "starting"
+    def finite(value: Any) -> float | None:
+        if isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value):
+            return float(value)
+        return None
+
+    seconds = finite(latest.get("epoch_seconds"))
+    stated_total = latest.get("total_epochs")
+    total = stated_total if isinstance(stated_total, int) and stated_total > 0 else context.total_epochs
+    stage_epoch = latest.get("stage_epoch")
+    eta = (
+        seconds * (total - stage_epoch)
+        if running and seconds is not None and seconds > 0 and isinstance(total, int)
+        and isinstance(stage_epoch, int) and 0 < stage_epoch < total
+        else None
+    )
+    accuracy_split, accuracy = None, None
+    for split in ("clean_validation", "noisy_validation", "validation", "test"):
+        accuracy = finite(latest.get(split + "_accuracy"))
+        if accuracy is not None:
+            selection = latest.get("selection_split")
+            accuracy_split = (selection if split == "validation" and selection in
+                              {"clean_validation", "noisy_validation"} else split)
+            break
+    if accuracy is None:
+        accuracy = finite(latest.get("revised_noisy_validation_accuracy"))
+        if accuracy is not None:
+            accuracy_split = "noisy_validation"
     return TrainingSnapshot(
         state=state,
         stage=stage,
         completed_epoch=completed_epoch,
-        total_epochs=context.total_epochs,
+        total_epochs=total,
         source=source if rows else "process",
         metrics=tuple(rows),
         warning=warning,
         completed_step=completed_step,
         total_steps=context.total_steps,
+        epoch_seconds=seconds,
+        eta_seconds=eta,
+        displayed_accuracy=accuracy,
+        accuracy_split=accuracy_split,
+        budget_scope="stage" if type(stated_total) is int and type(stage_epoch) is int else
+                     "run" if context.total_epochs is not None or context.total_steps is not None else None,
+        fold_number=(latest["fold_index"] + 1 if type(latest.get("fold_index")) is int else None),
+        total_folds=latest.get("total_folds"),
     )

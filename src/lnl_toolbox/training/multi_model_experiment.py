@@ -390,6 +390,8 @@ def run_multi_model_experiment(
             curve_rows.append(row)
             metrics_file.write(json.dumps(row) + "\n")
             metrics_file.flush()
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress(row, stage="main", epoch=epoch + 1, total=epochs)
             if selection_loader is not None and selected_metrics["accuracy"] > best_accuracy:
                 best_accuracy = float(selected_metrics["accuracy"])
                 best_epoch = epoch + 1

@@ -13,6 +13,39 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class QuickStartAssetsTests(unittest.TestCase):
+    def test_old_noise_refresh_cannot_overwrite_a_new_dataset(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is unavailable")
+        script = r"""
+const assert = require('assert'), vm = require('vm'), fs = require('fs');
+let source = fs.readFileSync('web/assets/quick_start.js', 'utf8');
+source = source.replace('window.quickStartController =',
+    'window.__probe={state, loadNoise, refreshNoiseFacts}; window.quickStartController =');
+source = source.replace('function render() {', 'function render() { return;');
+const pending = [];
+const ctx = {window:{setTimeout(){return 1;}, clearTimeout(){}},
+   fetch: url => new Promise(resolve => pending.push({url, resolve}))};
+vm.runInNewContext(source, ctx);
+const p = ctx.window.__probe;
+function reply(index, status) {
+   pending[index].resolve({ok:true,json:async()=>({requires_confirmation:true,dataset_state:status,options:[]})});
+}
+(async()=>{
+   p.state.dataset={alias:'old'};
+   const old=p.refreshNoiseFacts();
+   p.state.dataset={alias:'new'};
+   const current=p.loadNoise();
+   reply(1,'unknown'); await current;
+   reply(0,'native'); await old;
+   assert.equal(p.state.dataset.alias,'new');
+   assert.equal(p.state.noise.dataset_state,'unknown');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+        result = subprocess.run([node, "-e", script], cwd=ROOT,
+                                capture_output=True, text=True, encoding="utf-8", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_selecting_paper_preserves_noise_step_seed(self) -> None:
         node = shutil.which("node")
         if node is None:
@@ -203,13 +236,15 @@ let source = fs.readFileSync('web/assets/quick_start.js', 'utf8');
 source = source.replace('window.quickStartController =',
   'window.__probe = {state, reviewPlan, renderReview, renderPlan, quickStartSteps, renderParameterField, executePlan, updateReview, setPanel(value){panel=value;}, setContext(value){context=value;}}; window.quickStartController =');
 source = source.replace('function render() {', 'function render() { window.__renders=(window.__renders||0)+1;');
-let failValidation = false, failDry = false, calls = [], executed = 0, submitted = '', savedPatches, polls = 0;
-const context = {window:{setTimeout(fn){fn();}}, fetch:async(url, options) => {
+let failValidation = false, failDry = false, confirmPaper = false, calls = [], executed = 0, submitted = '', savedPatches, polls = 0;
+const context = {window:{setTimeout(fn){fn();}, confirm(){return confirmPaper;}}, fetch:async(url, options) => {
   const body = options ? JSON.parse(options.body) : null;
   calls.push([url,body]);
-  if (url.endsWith('review-config')) { savedPatches = body.patches; return {ok:true,json:async()=>({path:'review.yaml',content:'checked snapshot',run_id:'planned',output_dir:'artifacts/web-runs/planned',config_path:'artifacts/web-runs/planned/config.yaml'})}; }
+  if (url.endsWith('review-config')) { savedPatches = body.patches; return {ok:true,json:async()=>({path:'review.yaml',content:'checked snapshot',run_id:'planned',output_dir:'artifacts/web-runs/planned',config_path:'artifacts/web-runs/planned/config.yaml',
+    review_details:{validation_before:{source:'native'},validation_after:{source:body.repartition_validation?'training_pool':'native'},
+      requires_paper_ack:true,paper_changes:[{path:'loss.q',changed_from:0.7,value:0.6}]}})}; }
   if (url.endsWith('training-config')) {
-    if (body.content!=='checked snapshot' || body.run_id!=='planned') throw Error('training snapshot changed');
+    if (body.content!=='checked snapshot' || body.run_id!=='planned' || body.acknowledge_paper_impact!==true) throw Error('training snapshot changed');
     return {ok:true,json:async()=>({path:'artifacts/web-runs/planned/config.yaml',output_dir:'artifacts/web-runs/planned',config_path:'artifacts/web-runs/planned/config.yaml'})};
   }
   if (url==='/api/run') {
@@ -242,7 +277,7 @@ s.currentStep=4;
   if (s.review.phase!=='error' || !p.renderReview().includes('invalid config for trainer.epochs') ||
       calls.filter(x=>x[0]==='/api/run').length!==1 || savedPatches[0].value!=='非法 invalid')
     throw Error('validation failed to return all CLI errors or dry-run ran after failure');
-  failValidation=false; s.parameterDraft={}; calls=[];
+  failValidation=false; s.parameterDraft={_repartitionValidation:true}; calls=[];
   const before=context.window.__renders;
   await p.reviewPlan();
   if (s.review.phase!=='ready' || executed!==0 || calls.filter(x=>x[0]==='/api/run').length!==1)
@@ -251,7 +286,11 @@ s.currentStep=4;
       !calls.find(x=>x[0]==='/api/run')[1].command.includes('--output-dir "artifacts/web-runs/planned"'))
     throw Error('planned training locations missing');
   if (context.window.__renders-before!==1) throw Error('polling rebuilds Quick Start');
+  if (!p.renderReview().includes('training_pool') || !p.renderReview().includes('loss.q'))
+    throw Error('split and paper changes are not visible in Review');
+  await p.executePlan();
   if (calls.some(x=>x[0].endsWith('training-config'))) throw Error('saved before confirmation');
+  confirmPaper=true;
   await p.executePlan();
   if (executed!==1 || submitted!=='lnl run --config "artifacts/web-runs/planned/config.yaml" --output-dir "artifacts/web-runs/planned"') throw Error('did not use reviewed snapshot');
   await p.reviewPlan(); s.parameterDraft={'optimizer.lr':'0.2'}; await p.executePlan();

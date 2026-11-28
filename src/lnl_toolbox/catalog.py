@@ -82,7 +82,8 @@ def load_yaml(path: Path, *, check_parameters: bool = False) -> dict[str, Any]:
             "PyYAML is required; install training dependencies with "
             "python -m pip install -e \".[train]\""
         ) from exc
-    value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    value = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
     if not isinstance(value, Mapping):
         raise ValueError(f"configuration must contain a YAML mapping: {path}")
     if check_parameters:
@@ -430,13 +431,21 @@ def recipe_by_id(recipe_id: str, root: Path | None = None) -> RecipeSpec:
 
 
 def load_papers(root: Path | None = None) -> tuple[PaperSpec, ...]:
-    project = (root or repository_root()).resolve()
+    return _load_papers(_builtin_recipe_index(root))
+
+
+def load_catalog(root: Path | None = None) -> tuple[dict[str, RecipeSpec], tuple[PaperSpec, ...]]:
+    """Load recipes and their Paper projection from one fully checked request-local index."""
+    recipes = _builtin_recipe_index(root)
+    return recipes, _load_papers(recipes)
+
+
+def _load_papers(recipes: Mapping[str, RecipeSpec]) -> tuple[PaperSpec, ...]:
     raw = json.loads(
         resources.files("lnl_toolbox").joinpath("paper_catalog.json").read_text(
             encoding="utf-8"
         )
     )
-    recipes = _builtin_recipe_index(project)
     papers: list[PaperSpec] = []
     for item in raw:
         parsed_configs: list[PaperConfig] = []
@@ -507,8 +516,12 @@ def load_papers(root: Path | None = None) -> tuple[PaperSpec, ...]:
 
 
 def paper_by_id(paper_id: str, root: Path | None = None) -> PaperSpec:
+    return find_paper(paper_id, load_papers(root))
+
+
+def find_paper(paper_id: str, candidates: Iterable[PaperSpec]) -> PaperSpec:
     key = paper_id.strip().lower()
-    papers = {item.id: item for item in load_papers(root)}
+    papers = {item.id: item for item in candidates}
     aliases = {item.acronym.lower(): item for item in papers.values()}
     if key in papers:
         return papers[key]
@@ -525,6 +538,7 @@ def select_paper_config(
     profile: str | None = None,
     variant: str | None = None,
     root: Path | None = None,
+    recipes: Mapping[str, RecipeSpec] | None = None,
 ) -> tuple[PaperConfig, RecipeSpec]:
     candidates = list(paper.configs)
     if not candidates:
@@ -545,7 +559,7 @@ def select_paper_config(
     if len(candidates) > 1 and not variant:
         raise ValueError("multiple configs match; choose --variant from: " + ", ".join(variants))
     selected = candidates[0]
-    return selected, recipe_by_id(selected.recipe_id, root)
+    return selected, recipes[selected.recipe_id] if recipes is not None else recipe_by_id(selected.recipe_id, root)
 
 
 def default_paper_config(
@@ -936,6 +950,14 @@ def _config_parameter_errors(config: Mapping[str, Any]) -> list[str]:
 
     data = config.get("data")
     if isinstance(data, Mapping):
+        for field in ("noisy_validation_manifest", "clean_train_manifest"):
+            value = data.get(field)
+            if value is None:
+                continue
+            if str(data.get("name", "")).strip().lower().replace("-", "_") not in {"clothing1m", "clothing_1m"}:
+                fail(f"data.{field}", "a Clothing1M dataset")
+            elif not isinstance(value, str) or not value.strip() or any(ord(ch) < 32 for ch in value):
+                fail(f"data.{field}", "a non-empty path relative to data.root or an absolute path")
         for field in ("max_train_samples", "max_validation_samples", "max_test_samples"):
             limit = data.get(field)
             if isinstance(limit, str) and not limit.strip():
@@ -1113,6 +1135,17 @@ def validate_config(config: Mapping[str, Any], *, check_data: bool = False) -> R
         data_path = data.get("root") or data.get("path")
         if data_path and not Path(str(data_path)).exists():
             raise ValueError(f"data path does not exist: {data_path}")
+        for field in ("noisy_validation_manifest", "clean_train_manifest"):
+            value = data.get(field)
+            if value is None:
+                continue
+            path = Path(str(value))
+            if not path.is_absolute():
+                if not data.get("root"):
+                    raise ValueError(f"data.{field} requires data.root for a relative path")
+                path = Path(str(data["root"])) / path
+            if not path.is_file():
+                raise ValueError(f"data.{field} does not exist: {path}")
     if runner.name == "clean" and config.get("noise"):
         raise ValueError("clean runner rejects noise configuration")
     trainer = config.get("trainer", {}) or {}

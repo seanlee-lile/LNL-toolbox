@@ -205,7 +205,9 @@ def run_ca2c_experiment(
             "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in rows),
             encoding="utf-8",
         )
-        print(json.dumps(row, ensure_ascii=False), flush=True)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+        emit_epoch_progress(row, stage=row["phase"], epoch=epoch + 1 if epoch < warmup_epochs else epoch - warmup_epochs + 1,
+                            total=warmup_epochs if epoch < warmup_epochs else epochs - warmup_epochs)
         if p_scheduler is not None: p_scheduler.step(); n_scheduler.step()
         atomic_save({
             "method": "ca2c",

@@ -86,6 +86,7 @@ def _resolve_images(root: Path, keys: tuple[str, ...]) -> tuple[Path, ...]:
 class Clothing1MAdapter:
     name = "clothing1m"
     aliases = ("clothing_1m",)
+    independent_validation = True
     semantic_hints = DatasetSemanticHints(
         clean_train_labels=KnowledgeState.UNAVAILABLE,
         clean_validation_labels=KnowledgeState.AVAILABLE,
@@ -100,11 +101,13 @@ class Clothing1MAdapter:
         "train": "noisy_train_key_list.txt",
         "validation": "clean_val_key_list.txt",
         "test": "clean_test_key_list.txt",
+        "clean_train": "clean_train_key_list.txt",
     }
     _label_defaults = {
         "train": "noisy_label_kv.txt",
         "validation": "clean_label_kv.txt",
         "test": "clean_label_kv.txt",
+        "clean_train": "clean_label_kv.txt",
     }
 
     def _manifest(self, spec: DataSpec, split: str) -> Path:
@@ -123,7 +126,14 @@ class Clothing1MAdapter:
     def validate(self, spec: DataSpec) -> None:
         if spec.root is None or not spec.root.is_dir():
             raise FileNotFoundError(f"dataset root does not exist: {spec.root}")
+        noisy_validation = spec.options.get("noisy_validation_manifest")
+        if noisy_validation is not None:
+            candidate = _configured_path(spec.root, noisy_validation, "")
+            if not candidate.is_file():
+                raise FileNotFoundError(f"Clothing1M noisy validation key list does not exist: {candidate}")
         for split in self._defaults:
+            if split == "clean_train" and not spec.options.get("clean_train_manifest"):
+                continue
             if split == "validation" and bool(spec.options.get("validation_optional", False)):
                 continue
             for kind, path in (("key list", self._manifest(spec, split)), ("label mapping", self._labels(spec, split))):
@@ -133,7 +143,11 @@ class Clothing1MAdapter:
     def load(self, spec: DataSpec, split: str, *, seed: int) -> RawDatasetSplit:
         del seed
         if split not in self._defaults:
-            raise ValueError("Clothing1M split must be train, validation, or test")
+            raise UnsupportedDatasetSplitError(f"Clothing1M does not provide split {split!r}")
+        if split == "clean_train" and not spec.options.get("clean_train_manifest"):
+            raise UnsupportedDatasetSplitError(
+                "Clothing1M clean_train requires explicit data.clean_train_manifest"
+            )
         keys = _read_key_list(self._manifest(spec, split))
         mapping = _read_label_kv(self._labels(spec, split), num_classes=14)
         missing = [key for key in keys if key not in mapping]
@@ -155,6 +169,17 @@ class Clothing1MAdapter:
                 f"labels:{self._labels(spec, split).resolve()}"
             ),
         )
+
+    def noisy_validation_ids(self, spec: DataSpec, manifest: object) -> np.ndarray:
+        if spec.root is None:
+            raise ValueError("Clothing1M requires data.root")
+        path = _configured_path(spec.root, manifest, "")
+        requested = set(_read_key_list(path))
+        train_keys = _read_key_list(self._manifest(spec, "train"))
+        unknown = requested.difference(train_keys)
+        if unknown:
+            raise ValueError(f"Clothing1M noisy validation key is outside noisy train: {min(unknown)}")
+        return np.asarray([index for index, key in enumerate(train_keys) if key in requested], dtype=np.int64)
 
 
 class Animal10NAdapter:

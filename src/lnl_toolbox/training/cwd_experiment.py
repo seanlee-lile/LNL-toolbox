@@ -343,7 +343,10 @@ def run_cwd_experiment(
             validation = _evaluate_cwd(model, validation_loader, device, scalar_binary=cwd_variant == "binary_scalar")
             row.update({"validation_loss": validation["loss"], "validation_accuracy": validation["accuracy"]})
         row["epoch_seconds"] = time.perf_counter() - epoch_started
-        print(json.dumps(row, sort_keys=True), flush=True)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+
+        emit_epoch_progress(row, stage="cwd", epoch=epoch + 1, total=epochs,
+                            fold_index=fold_index, folds=folds)
         metrics_path.write_text(
             "".join(json.dumps(value, sort_keys=True) + "\n" for value in rows),
             encoding="utf-8",

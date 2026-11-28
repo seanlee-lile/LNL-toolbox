@@ -189,6 +189,11 @@ class DLDWorkflow:
     def _append(self, row: Mapping[str, Any]) -> None:
         with self.metrics_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(row), sort_keys=True) + "\n")
+        if row.get("event") == "diffusion_epoch":
+            from lnl_toolbox.training.progress import emit_epoch_progress
+
+            emit_epoch_progress({**row, "noisy_validation_accuracy": row.get("validation_accuracy")},
+                                stage="diffusion", epoch=int(row["epoch"]) + 1, total=self.method_config.epochs)
 
     def build_precorrection(self) -> None:
         if self.state.phase is not DLDPhase.FEATURE_EXTRACTION:
@@ -629,11 +634,27 @@ def run_dld_experiment(
     feature_source: DLDUPMMainBestSource | DLDTorchvisionResNet34Source | None = None
     source_name = str(method.feature_extractor["source"]).strip().lower()
     if source_name == "external_checkpoint":
-        feature_source = load_dld_feature_source(
-            method.feature_extractor, num_classes=classes,
-        )
+        external = method.feature_extractor.get("external") or {}
+        saved_source = checkpoint.get("feature_source") if checkpoint is not None else None
+        if external.get("adapter") == "torchvision_resnet34_imagenet1k_v1":
+            from lnl_toolbox.training.dld_pretrained import load_torchvision_resnet34_imagenet1k_v1_source
+
+            if checkpoint is not None and not isinstance(saved_source, Mapping):
+                raise ValueError("DLD resume checkpoint is missing feature source provenance")
+            feature_source = load_torchvision_resnet34_imagenet1k_v1_source(
+                external, portable_copy=run_dir / "dld_feature_source.pth",
+                expected_provenance=saved_source,
+            )
+        else:
+            feature_source = load_dld_feature_source(
+                method.feature_extractor, num_classes=classes,
+            )
         feature_model = feature_source.model.to(device).eval()
-        feature_source_provenance = feature_source.provenance
+        feature_source_provenance = (
+            dict(saved_source)
+            if isinstance(feature_source, DLDTorchvisionResNet34Source) and saved_source is not None
+            else feature_source.provenance
+        )
     else:
         feature_model = build_model(
             method.feature_extractor["model"], classes

@@ -1,3 +1,0 @@
-name: forward
-transition_estimator:
-  name: anchor

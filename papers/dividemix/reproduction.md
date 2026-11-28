@@ -131,6 +131,10 @@ identities and restores both peers, optimizers, schedulers, RNG state, phase,
 and bounded loss histories. Exact recovery is supported at persisted phase and
 epoch boundaries; mid-minibatch exact resume is not claimed.
 
+Both full-training loss snapshots are frozen before either peer updates.
+Self-divide is not a supported mode. Each epoch artifact is written to a
+temporary file, validated by reloading it, and then published atomically.
+
 ## Claim boundary
 
 The repository may claim a tested, user-ready DivideMix method workflow after

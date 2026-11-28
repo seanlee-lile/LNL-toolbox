@@ -11,6 +11,33 @@ from web.training_status import TrainingContext, infer_training_context, trainin
 
 
 class TrainingStatusTest(unittest.TestCase):
+    def test_upm_and_cwd_scope_and_numbering_are_display_only(self):
+        ctx = TrainingContext(None, None, "resume", None)
+        zero_based = {"event": "stage1_epoch", "epoch": 0, "stage": "stage1",
+                      "stage_epoch": 1, "total_epochs": 10, "epoch_seconds": 2}
+        running = dict(running=True, returncode=None, cancel_requested=False)
+        upm = training_snapshot(ctx, lines=[json.dumps(zero_based)], **running)
+        self.assertEqual((upm.completed_epoch, upm.total_epochs, upm.budget_scope), (1, 10, "stage"))
+        fold = {"event": "epoch", "epoch": 2, "stage": "cwd", "stage_epoch": 2,
+                "total_epochs": 5, "fold_index": 0, "total_folds": 3}
+        cwd = training_snapshot(ctx, lines=[json.dumps(fold)], **running)
+        self.assertEqual((cwd.fold_number, cwd.total_folds, cwd.completed_epoch), (1, 3, 2))
+        self.assertIsNone(cwd.eta_seconds)
+
+    def test_display_uses_phase_local_budget_and_labeled_accuracy(self):
+        context = TrainingContext(None, None, "run", 200)
+        row = {"event": "transition_epoch", "stage": "transition", "epoch": 2,
+               "stage_epoch": 2, "total_epochs": 5, "epoch_seconds": 1.25,
+               "noisy_validation_accuracy": 0.6, "test_accuracy": 0.9}
+        result = training_snapshot(context, lines=iter([json.dumps(row)]), running=True,
+                                   returncode=None, cancel_requested=False)
+        self.assertEqual((result.stage, result.total_epochs, result.eta_seconds), ("transition", 5, 3.75))
+        self.assertEqual((result.accuracy_split, result.displayed_accuracy), ("noisy_validation", 0.6))
+        stopped = training_snapshot(context, lines=[json.dumps(row)], running=False,
+                                    returncode=1, cancel_requested=True)
+        self.assertEqual(stopped.state, "cancelled")
+        self.assertIsNone(stopped.eta_seconds)
+
     def test_step_budget_and_flushed_step_are_used(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

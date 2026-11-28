@@ -331,6 +331,8 @@ def run_l2rw_experiment(
         })
         rows.append(row)
         _write_epoch_metrics(rows, metrics_path)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+        emit_epoch_progress(row, stage="main", epoch=epoch + 1, total=epochs)
         print(
             f"L2RW epoch {epoch + 1}/{epochs} steps={global_step} "
             f"loss={row['train_loss']:.5f} val={row['validation_accuracy']:.4f} "

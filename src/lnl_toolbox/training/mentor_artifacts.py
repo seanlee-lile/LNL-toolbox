@@ -112,6 +112,14 @@ class MentorArtifact:
     @classmethod
     def load(cls, path: str | Path) -> "MentorArtifact":
         payload = torch.load(Path(path), map_location="cpu", weights_only=False)
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"MentorArtifact payload must be a mapping: {path}")
+        for field in ("architecture", "feature_schema", "source", "model_state"):
+            if not isinstance(payload.get(field), Mapping):
+                raise ValueError(f"MentorArtifact {field} must be a mapping: {path}")
+        for name, value in payload["model_state"].items():
+            if not isinstance(value, torch.Tensor) or not bool(torch.isfinite(value).all()):
+                raise ValueError(f"MentorArtifact model_state contains an invalid tensor: {name}")
         artifact = cls.create(
             architecture=payload["architecture"],
             feature_schema=payload["feature_schema"],

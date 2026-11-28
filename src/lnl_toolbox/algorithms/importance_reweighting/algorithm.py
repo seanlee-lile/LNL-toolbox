@@ -576,6 +576,9 @@ class ImportanceReweightingAlgorithm:
             }
             with metrics_path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, sort_keys=True) + "\n")
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress({"event": "epoch", **record}, stage="final_training",
+                                epoch=epoch + 1, total=self.config.epochs)
             if validation["accuracy"] > self.state.best_final_validation_accuracy:
                 self.state.best_final_validation_accuracy = validation["accuracy"]
                 self.state.best_final_epoch = epoch

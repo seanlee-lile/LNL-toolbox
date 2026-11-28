@@ -130,7 +130,5 @@ than inferring it from recipe availability.
 - Yu Yao, Tongliang Liu, Bo Han, Mingming Gong, Jiankang Deng, Gang Niu,
   and Masashi Sugiyama. *Dual T: Reducing Estimation Error for Transition
   Matrix in Label-noise Learning*. NeurIPS 2020.
-- Local paper:
-  `D:/ABhomework/科研/label-noise/papers/04_statistic_estimation/dual-t-reducing-estimation-error-for-transition-matrix-in-label-noise-learning.pdf`
 - Proceedings:
   <https://proceedings.neurips.cc/paper/2020/hash/512c5cad6c37edb98ae91c8a76c3a291-Abstract.html>

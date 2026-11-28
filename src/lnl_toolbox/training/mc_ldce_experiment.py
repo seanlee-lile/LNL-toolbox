@@ -6,8 +6,10 @@ from copy import deepcopy
 from datetime import datetime
 import json
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 import yaml
@@ -89,7 +91,13 @@ def _lifecycle(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _prepare_classifier(model: nn.Module) -> None:
-    classifier = getattr(model, "classifier", None)
+    from lnl_toolbox.models.feature_output import _torchvision_resnet_classifier
+
+    head_name = "classifier"
+    classifier = getattr(model, head_name, None)
+    if not isinstance(classifier, nn.Linear):
+        head_name = "fc"
+        classifier = _torchvision_resnet_classifier(model)
     if not isinstance(classifier, nn.Linear):
         raise TypeError("MC-LDCE requires a direct linear classifier")
     if classifier.bias is not None:
@@ -100,8 +108,7 @@ def _prepare_classifier(model: nn.Module) -> None:
             device=classifier.weight.device,
             dtype=classifier.weight.dtype,
         )
-        model.classifier = replacement
-        classifier = replacement
+        setattr(model, head_name, replacement)
     for parameter in model.parameters():
         parameter.requires_grad_(True)
 
@@ -126,6 +133,7 @@ def _estimate_volmin(config, model, loader, device, validation_loader=None, run_
     stopping = StageEarlyStopping(config, "transition.early_stopping", "validation_loss", mode="min", run_dir=run_dir)
     completed = 0
     for epoch in range(int(value["epochs"])):
+        epoch_started = perf_counter()
         model.train()
         totals = {}
         samples = 0
@@ -155,7 +163,10 @@ def _estimate_volmin(config, model, loader, device, validation_loader=None, run_
         if run_dir is not None:
             with (Path(run_dir) / "metrics.jsonl").open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row) + "\n")
-        print(json.dumps(row), flush=True)
+        print(json.dumps({
+            **row, "stage_epoch": completed, "total_epochs": int(value["epochs"]),
+            "epoch_seconds": perf_counter() - epoch_started,
+        }), flush=True)
         if stopping.enabled:
             validation = forward_validation(model, transition_model, validation_loader, device)
             if stopping.observe({"epoch": completed, **validation},
@@ -198,6 +209,32 @@ def run_mc_ldce_experiment(
         run_dir=run_dir,
         seed=seed,
     )
+    for section, values in (
+        ("data", config["data"]),
+        ("model", config["model"]),
+        ("transition", config["transition"]),
+        ("transition.model", config["transition"].get("model") or {}),
+    ):
+        for field in ("num_classes", "num_outputs"):
+            if field in values and values[field] != prepared.num_classes:
+                raise ValueError(
+                    f"MC-LDCE {section}.{field}={values[field]!r} does not match "
+                    f"the prepared dataset's {prepared.num_classes} classes"
+                )
+    supplied_transition = None
+    transition_config = config["transition"]
+    if resume is None and str(transition_config.get("estimator", "")).lower() != "paper_volmin":
+        if transition_config.get("artifact"):
+            supplied_transition = TransitionArtifact.load(transition_config["artifact"])
+        elif "matrix" not in transition_config:
+            raise ValueError("MC-LDCE requires transition.artifact or transition.matrix")
+        matrix_shape = (
+            supplied_transition.matrix.shape if supplied_transition is not None
+            else np.asarray(transition_config["matrix"]).shape
+        )
+        if matrix_shape != (prepared.num_classes, prepared.num_classes):
+            raise ValueError(f"MC-LDCE transition matrix shape {matrix_shape} does not match "
+                             f"the prepared dataset's {prepared.num_classes} classes")
     prepared.loader_config = {**prepared.loader_config, "persistent_workers": True}
     train_loader = prepared.loader(DataRole.TRAIN, stream=21)
     snapshot_loader = prepared.loader(DataRole.TRAIN_EVAL, stream=22, shuffle=False)
@@ -285,7 +322,7 @@ def run_mc_ldce_experiment(
                 transition_metadata,
             )
         else:
-            transition = _transition(config, snapshot.snapshot_hash)
+            transition = supplied_transition if supplied_transition is not None else _transition(config, snapshot.snapshot_hash)
         statistic = MCLDCEEstimator(**dict(config.get("statistics", {}))).estimate(snapshot, transition)
         snapshot.save(run_dir / "feature_snapshot.npz"); transition.save(run_dir / "transition_artifact.npz"); statistic.save(run_dir / "statistic_artifact.npz")
     objective = MCLDCEObjective(statistic)
@@ -299,6 +336,7 @@ def run_mc_ldce_experiment(
     for epoch in range(start_epoch, epochs):
         if stopping.stopped:
             break
+        epoch_started = perf_counter()
         if str(config.get("scheduler", {}).get("name", "none")).lower() == "linear_after":
             factor = 1.0 if epoch < decay_start else max(
                 0.0, (epochs - epoch) / max(1, epochs - decay_start)
@@ -320,6 +358,12 @@ def run_mc_ldce_experiment(
         row = standardize_epoch_row(row_values, require_validation=validation_loader is not None)
         rows.append(row)
         _write_epoch_metrics(rows, metrics_path)
+        print(json.dumps({
+            **row, "event": "epoch", "stage": "joint",
+            "stage_epoch": epoch + 1, "total_epochs": epochs,
+            "epoch_seconds": perf_counter() - epoch_started,
+            **({"clean_validation_accuracy": validation["accuracy"]} if validation_loader is not None else {}),
+        }), flush=True)
         if scheduler is not None: scheduler.step()
         atomic_save({"method": "mc_ldce", "lifecycle_version": lifecycle["lifecycle_version"], "config": config, "model": model.state_dict(), "optimizer": optimizer.state_dict(), "scheduler": None if scheduler is None else scheduler.state_dict(), "completed_epoch": epoch, "metrics": rows, "statistic_hash": statistic.artifact_hash, "rng_state": capture_rng_state()}, run_dir / "last.pt")
         if stopping.observe(row, {"model": model, "optimizer": optimizer, "scheduler": scheduler}):

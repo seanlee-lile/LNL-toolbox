@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Any, Mapping
 import uuid
 
-from lnl_toolbox.catalog import discover_recipes, load_papers, recipe_by_id, load_recipe_config
+from lnl_toolbox.catalog import discover_recipes, find_paper, load_catalog, load_recipe_config
 from lnl_toolbox.data.probe import DatasetProbeResult, probe_dataset_path, suggest_dataset_alias
 from lnl_toolbox.data.archive import extract_dataset_archive
 from lnl_toolbox.data.registry import training_pool_size
@@ -27,7 +27,7 @@ from .models import (
     QuickStartNoiseSelection,
     QuickStartPlan,
 )
-from .templates import MethodTemplate, adapt_method_template, configure_validation_split, find_exact_reproduction, method_template_for_paper, reference_train_size
+from .templates import MethodTemplate, adapt_method_template, find_exact_reproduction, method_template_for_paper, reference_train_size
 
 
 class _CachedDatasetService:
@@ -277,8 +277,7 @@ class QuickStartService:
 
         profile_data = report.profile.to_dict()
         dataset_service = _CachedDatasetService(self.data_service, dataset_alias)
-        papers = load_papers()
-        recipes = self._recipes()
+        recipes, papers = load_catalog()
         prepared: list[
             tuple[
                 object,
@@ -394,9 +393,8 @@ class QuickStartService:
         paper_id: str,
         user_inputs: Mapping[str, object] | None = None,
     ) -> QuickStartPlan:
-        from lnl_toolbox.catalog import paper_by_id
-
-        paper = paper_by_id(paper_id)
+        recipes, papers = load_catalog()
+        paper = find_paper(paper_id, papers)
         report = self._accepted_report(dataset_alias)
         capabilities = self._accepted_capabilities(dataset_alias, report)
         profile = report.profile
@@ -405,17 +403,18 @@ class QuickStartService:
             paper,
             dataset_adapter=str(profile_data.get("adapter", "")),
             noise_selection=noise_selection,
+            recipes=recipes,
         )
         if exact is not None:
-            original_count = reference_train_size(load_recipe_config(recipe_by_id(exact)))
+            exact_config = load_recipe_config(recipes[exact])
+            original_count = reference_train_size(exact_config)
             if original_count is not None and training_pool_size(report.adapter, dict(profile.sample_counts_by_split)) != original_count:
                 exact = None
         if exact is not None:
             plan_id = self._plan_id(dataset_alias, paper.id)
             config = self.data_service.apply(
-                load_recipe_config(recipe_by_id(exact)), dataset_alias
+                exact_config, dataset_alias
             )
-            configure_validation_split(config)
             output_dir = self.artifact_root / "runs" / plan_id
             result = self.experiment_service.list_config_compatibility(
                 dataset_alias, {paper.id: config},
@@ -452,7 +451,7 @@ class QuickStartService:
                 "条件完全匹配正式论文复现配置。",
                 details=details,
             )
-        template = method_template_for_paper(paper)
+        template = method_template_for_paper(paper, recipes=recipes)
         candidate = adapt_method_template(
             template.config,
             dataset_alias=dataset_alias,

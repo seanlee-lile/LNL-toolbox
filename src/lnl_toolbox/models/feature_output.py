@@ -48,6 +48,11 @@ def forward_with_features(
 
     method = getattr(model, "forward_with_features", None)
     if not callable(method):
+        if _torchvision_resnet_classifier(model) is not None:
+            values = model.maxpool(model.relu(model.bn1(model.conv1(inputs))))
+            values = model.layer4(model.layer3(model.layer2(model.layer1(values))))
+            features = torch.flatten(model.avgpool(values), 1)
+            return FeatureOutput(model.fc(features), features)
         raise TypeError(
             f"model {type(model).__name__} does not expose "
             "forward_with_features()"
@@ -68,6 +73,14 @@ def forward_with_features(
     )
 
 
+def _torchvision_resnet_classifier(model: nn.Module) -> nn.Linear | None:
+    if type(model).__module__ == "torchvision.models.resnet":
+        classifier = getattr(model, "fc", None)
+        if isinstance(classifier, nn.Linear):
+            return classifier
+    return None
+
+
 def classifier_parameters(model: nn.Module) -> tuple[Tensor, Tensor | None]:
     """Return the final linear classifier through a model-neutral contract."""
 
@@ -78,6 +91,9 @@ def classifier_parameters(model: nn.Module) -> tuple[Tensor, Tensor | None]:
         for module in reversed(tuple(classifier)):
             if isinstance(module, nn.Linear):
                 return module.weight, module.bias
+    classifier = _torchvision_resnet_classifier(model)
+    if classifier is not None:
+        return classifier.weight, classifier.bias
     raise TypeError(
         f"model {type(model).__name__} has no discoverable linear classifier"
     )

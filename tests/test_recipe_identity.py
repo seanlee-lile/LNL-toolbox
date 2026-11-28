@@ -949,6 +949,24 @@ def _manifest_entry(path, recipe_id, profile="experiment"):
     return {"id": recipe_id, "path": path, "profile": profile}
 
 
+class YamlLoaderParityTest(unittest.TestCase):
+    def test_safe_yaml_loader_parity_and_fallback(self):
+        recipes = catalog.discover_recipes(ROOT, include_conditional=True, public_only=False)
+        expected = [catalog.load_yaml(recipe.config_path) for recipe in recipes]
+        with patch.object(yaml, "CSafeLoader", yaml.SafeLoader, create=True):
+            self.assertEqual(
+                [catalog.load_yaml(recipe.config_path) for recipe in recipes], expected
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unsafe.yaml"
+            path.write_text("bad: !!python/tuple [1, 2]", encoding="utf-8")
+            with self.assertRaises(yaml.YAMLError):
+                catalog.load_yaml(path)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                catalog.load_yaml(path)
+
+
 class ProductionRecipeIdentityTest(unittest.TestCase):
     """Exercise the real resolver; only the manifest and temporary resources are substituted."""
 

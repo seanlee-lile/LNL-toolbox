@@ -182,6 +182,8 @@ def _run_final_arm(
                 "".join(json.dumps(row) + "\n" for row in metric_rows),
                 encoding="utf-8",
             )
+            from lnl_toolbox.training.progress import emit_epoch_progress
+            emit_epoch_progress(metric_rows[-1], stage=name, epoch=epoch + 1, total=epochs)
         if best_state is None:
             raise RuntimeError(f"evidence arm {name!r} has no best checkpoint")
         final_test = evaluate_classification(

@@ -249,7 +249,15 @@ class UPMWorkflow:
     def _append(self, row: Mapping[str, Any]) -> None:
         with self.metrics_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(row), sort_keys=True) + "\n")
-        print(json.dumps(dict(row), sort_keys=True), flush=True)
+        event = row.get("event")
+        if event in {"stage1_epoch", "main_epoch"}:
+            from lnl_toolbox.training.progress import emit_epoch_progress
+
+            phase = "stage1" if event == "stage1_epoch" else "main"
+            budget = self.method_config.stage1.epochs if phase == "stage1" else self.method_config.main.epochs
+            emit_epoch_progress(row, stage=phase, epoch=int(row["epoch"]) + 1, total=budget)
+        else:
+            print(json.dumps(dict(row), sort_keys=True), flush=True)
 
     def _seed_loader(self, epoch: int, offset: int) -> None:
         generator = getattr(self.train_loader, "generator", None)

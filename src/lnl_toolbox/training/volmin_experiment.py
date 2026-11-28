@@ -178,6 +178,8 @@ def run_volmin_experiment(
         })
         rows.append(row)
         _write_epoch_metrics(rows, metrics_path)
+        from lnl_toolbox.training.progress import emit_epoch_progress
+        emit_epoch_progress(row, stage="transition", epoch=epoch + 1, total=epochs)
         print(
             f"VolMin epoch {epoch + 1}/{epochs} loss={row['train_loss']:.5f} "
             f"val={row['validation_accuracy']:.4f}",

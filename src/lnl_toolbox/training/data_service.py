@@ -764,8 +764,21 @@ def _prepare_experiment_data(
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     train = registry.load(spec, "train", seed=seed)
+    noisy_validation = data_config.get("noisy_validation_manifest")
+    explicit_noisy_ids = None
+    if noisy_validation is not None:
+        if spec.name not in {"clothing1m", "clothing_1m"}:
+            raise ValueError("data.noisy_validation_manifest is only supported for Clothing1M")
+        if not isinstance(noisy_validation, (str, Path)) or not str(noisy_validation).strip():
+            raise ValueError("data.noisy_validation_manifest must be a non-empty path")
+        from lnl_toolbox.data.real_noise import Clothing1MAdapter
+
+        adapter = registry.get(spec.name)
+        if not isinstance(adapter, Clothing1MAdapter):
+            raise ValueError("noisy validation manifest requires the Clothing1M adapter")
+        explicit_noisy_ids = adapter.noisy_validation_ids(spec, noisy_validation)
     automatic_split = (data_config.get("validation_split", {}) or {}).get("source") == "training_pool"
-    if automatic_split:
+    if automatic_split and explicit_noisy_ids is None:
         train = registry.training_pool(spec, seed=seed, train=train)
     if requirements.class_subset is not None:
         selected = np.flatnonzero(np.isin(train.observed_targets, requirements.class_subset))
@@ -800,7 +813,7 @@ def _prepare_experiment_data(
         or validation_size > 0
         or DataRole.TRUSTED_VALIDATION in requirements.roles
     )
-    if probe_native_validation and not automatic_split:
+    if probe_native_validation and not automatic_split and explicit_noisy_ids is None:
         try:
             native_validation = registry.load(spec, "validation", seed=seed)
         except (UnsupportedDatasetSplitError, FileNotFoundError, KeyError):
@@ -825,7 +838,16 @@ def _prepare_experiment_data(
             f"原始训练池共 {source_train_indices.size} 个样本"
         )
 
-    if native_validation is not None and native_validation.dataset == train.dataset:
+    if explicit_noisy_ids is not None:
+        if validation_size and validation_size != explicit_noisy_ids.size:
+            raise ValueError("Clothing1M noisy validation manifest size differs from the configured validation size")
+        mask = np.isin(source_train_indices, explicit_noisy_ids)
+        if np.count_nonzero(mask) != explicit_noisy_ids.size or bool(mask.all()):
+            raise ValueError("Clothing1M noisy validation manifest must leave a training partition and match the source subset")
+        full_train_indices = source_train_indices[~mask]
+        validation_indices = source_train_indices[mask]
+        validation_split = train
+    elif native_validation is not None and native_validation.dataset == train.dataset:
         full_train_indices = source_train_indices.copy()
         validation_indices = native_validation.global_indices.copy()
         validation_split = native_validation

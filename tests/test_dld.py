@@ -19,6 +19,8 @@ class DLDWebBudgetTest(unittest.TestCase):
         self.assertEqual(fields['dld.feature_extractor.source']['value'], 'external_checkpoint')
 
     def test_saved_web_budget_controls_the_training_loop(self) -> None:
+        from contextlib import redirect_stdout
+        from io import StringIO
         from web import command_console
         from lnl_toolbox.catalog import load_yaml
         with tempfile.TemporaryDirectory(dir=command_console.ROOT) as directory:
@@ -38,7 +40,8 @@ class DLDWebBudgetTest(unittest.TestCase):
             config['dld']['diffusion']['epochs'] = resolved['dld']['diffusion']['epochs']
             config['trainer']['epochs'] = resolved['trainer']['epochs']
             train, test = _dld_workflow__data('train', 4), _dld_workflow__data('test', 2)
-            with patch('lnl_toolbox.data.sources.load_cifar10', side_effect=lambda root, split: train if split == 'train' else test), patch('lnl_toolbox.training.dld_experiment.partition_samples', side_effect=_dld_workflow__partition):
+            stdout = StringIO()
+            with patch('lnl_toolbox.data.sources.load_cifar10', side_effect=lambda root, split: train if split == 'train' else test), patch('lnl_toolbox.training.dld_experiment.partition_samples', side_effect=_dld_workflow__partition), redirect_stdout(stdout):
                 run = run_dld_experiment(config, Path(directory) / 'run')
             payload = read_checkpoint(run / 'last.pt', 'cpu')
             final = json.loads((run / 'final_metrics.json').read_text(encoding='utf-8'))
@@ -46,6 +49,10 @@ class DLDWebBudgetTest(unittest.TestCase):
             self.assertEqual(payload['dld_state']['completed_epochs'], 1)
             self.assertEqual(final['completed_epochs'], 1)
             self.assertEqual(sum(row.get('event') == 'diffusion_epoch' for row in rows), 1)
+            row = next(row for row in rows if row.get('event') == 'diffusion_epoch')
+            self.assertEqual(row['epoch'], 0)
+            progress = json.loads(stdout.getvalue().splitlines()[0])
+            self.assertEqual((progress['stage_epoch'], progress['total_epochs']), (1, 1))
 
 def _dld__algorithm_fixture() -> DLDAlgorithm:
     torch.manual_seed(29)
@@ -451,6 +458,48 @@ def _dld_readiness__source(directory: Path) -> tuple[dict, torch.nn.Module]:
     return ({'adapter': 'upm_main_best', 'run_directory_env': 'DLD_TEST_SOURCE', 'model': model_config}, model)
 
 class _dld_readiness_DLDReadinessTest(unittest.TestCase):
+
+    def test_portable_resnet_weights_verify_content_and_preprocessing(self) -> None:
+        config = {
+            "adapter": "torchvision_resnet34_imagenet1k_v1",
+            "weights": "IMAGENET1K_V1",
+            "input_contract": "cifar10_standard_normalized",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cached, copy = root / "cached.pth", root / "dld_feature_source.pth"
+            backbone = torch.nn.Linear(2, 2)
+            torch.save(backbone.state_dict(), cached)
+            with mock.patch(
+                "lnl_toolbox.training.dld_pretrained._cached_torchvision_weight", return_value=cached
+            ), mock.patch("torchvision.models.resnet34", return_value=backbone):
+                original = load_torchvision_resnet34_imagenet1k_v1_source(config, portable_copy=copy)
+                self.assertEqual(copy.read_bytes(), cached.read_bytes())
+                legacy = load_torchvision_resnet34_imagenet1k_v1_source(
+                    config, expected_provenance=original.provenance,
+                )
+                self.assertEqual(legacy.provenance, original.provenance)
+            moved = root / "moved.pth"
+            copy.rename(moved)
+            cached.unlink()
+            with mock.patch(
+                "lnl_toolbox.training.dld_pretrained._cached_torchvision_weight",
+                side_effect=AssertionError("must not resolve the old cache"),
+            ), mock.patch("torchvision.models.resnet34", side_effect=lambda **_: torch.nn.Linear(2, 2)):
+                restored = load_torchvision_resnet34_imagenet1k_v1_source(
+                    config, portable_copy=moved, expected_provenance=original.provenance,
+                )
+                self.assertEqual(restored.checkpoint.sha256, original.checkpoint.sha256)
+                with self.assertRaisesRegex(ValueError, "preprocessing provenance"):
+                    load_torchvision_resnet34_imagenet1k_v1_source(
+                        {**config, "input_contract": "cifar100_standard_normalized"},
+                        portable_copy=moved, expected_provenance=original.provenance,
+                    )
+                moved.write_bytes(b"corrupt")
+                with self.assertRaisesRegex(ValueError, "checkpoint content"):
+                    load_torchvision_resnet34_imagenet1k_v1_source(
+                        config, portable_copy=moved, expected_provenance=original.provenance,
+                    )
 
 
     def test_torchvision_resnet34_source_is_pretrained_frozen_and_explicit(self) -> None:

@@ -26,13 +26,18 @@ class MethodTemplate:
     config: Mapping[str, Any]
 
 
-def method_template_for_paper(paper: PaperSpec) -> MethodTemplate:
+def method_template_for_paper(
+    paper: PaperSpec, *, recipes: Mapping[str, RecipeSpec] | None = None
+) -> MethodTemplate:
     selected = next(
         (item for item in paper.configs if item.profile == "reproduction"),
         None,
     )
     if selected is None:
         raise ValueError(f"paper {paper.id!r} has no formal reproduction recipe")
+    if recipes is not None:
+        recipe = recipes[selected.recipe_id]
+        return MethodTemplate(paper.id, selected.recipe_id, recipe, load_recipe_config(recipe))
     recipe = _cached_recipe_by_id(selected.recipe_id)
     return MethodTemplate(
         paper.id, selected.recipe_id, recipe, _cached_recipe_config(selected.recipe_id)

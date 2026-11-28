@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import datetime
 import hashlib
 import json
+from time import perf_counter
+from lnl_toolbox.training.progress import emit_epoch_progress
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -169,6 +171,7 @@ def run_dividemix_experiment(
         while (algorithm.state.phase == DivideMixPhase.WARMUP
                and algorithm.state.warmup_completed_epochs < method.warmup_epochs
                and not warmup_stopping.stopped):
+            started = perf_counter()
             epoch = algorithm.state.warmup_completed_epochs; sums = {peer: {"objective": 0.0, "confidence_penalty": 0.0} for peer in ("a", "b")}; batches = 0
             if warm_loader is None:
                 warm_loader = prepared.subset_loader(
@@ -190,11 +193,14 @@ def run_dividemix_experiment(
                 row["validation_accuracy_ensemble"] = validation["accuracy_ensemble"]
                 warmup_stopping.observe(row, peers)
             metrics_file.write(json.dumps(row) + "\n"); metrics_file.flush(); _save_last(run_dir, algorithm, config, noise_metadata, best_epoch, best_metric, best_metrics)
+            emit_epoch_progress(row, stage="warmup", epoch=epoch + 1, total=method.warmup_epochs,
+                                seconds=perf_counter() - started)
         if warmup_stopping.stopped and algorithm.state.phase == DivideMixPhase.WARMUP:
             warmup_stopping.restore_best(peers)
             algorithm.state.transition(DivideMixPhase.CO_DIVIDE_FITTING)
             _save_last(run_dir, algorithm, config, noise_metadata, best_epoch, best_metric, best_metrics)
         while algorithm.state.main_completed_epochs < method.training_epochs and not main_stopping.stopped:
+            started = perf_counter()
             epoch = algorithm.state.main_completed_epochs
             artifact_path = run_dir / f"dividemix_epoch_{epoch + 1:04d}.npz"
             if algorithm.state.phase in {DivideMixPhase.CO_DIVIDE_FITTING, DivideMixPhase.EPOCH_READY}:
@@ -222,6 +228,9 @@ def run_dividemix_experiment(
             if improved: best_epoch, best_metric, best_metrics = epoch, validation["accuracy_ensemble"], validation
             row = {"event": "epoch", "epoch": epoch + 1, "global_step_a": algorithm.state.optimizer_steps_a, "global_step_b": algorithm.state.optimizer_steps_b, "validation_accuracy_a": validation["accuracy_a"], "validation_accuracy_b": validation["accuracy_b"], "validation_accuracy_ensemble": validation["accuracy_ensemble"], "artifact_hash": artifact_hash, **{f"train_a_{k}": v for k, v in metrics_a.items()}, **{f"train_b_{k}": v for k, v in metrics_b.items()}}
             metrics_file.write(json.dumps(row) + "\n"); metrics_file.flush(); _save_last(run_dir, algorithm, config, noise_metadata, best_epoch, best_metric, best_metrics)
+            emit_epoch_progress({**row, "validation_accuracy": row["validation_accuracy_ensemble"]},
+                                stage="main", epoch=epoch + 1, total=method.training_epochs,
+                                seconds=perf_counter() - started)
             if improved: atomic_save(_checkpoint_payload(algorithm, config, noise_metadata, best_epoch, best_metric, best_metrics) | {"checkpoint_role": "paired_best"}, run_dir / "best.pt")
             main_stopping.update(row)
         algorithm.state.transition(DivideMixPhase.COMPLETED); _save_last(run_dir, algorithm, config, noise_metadata, best_epoch, best_metric, best_metrics)

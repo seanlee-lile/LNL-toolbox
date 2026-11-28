@@ -89,6 +89,7 @@
   let reviewToken = 0;
   let methodsToken = 0;
   let planToken = 0;
+  let noiseToken = 0;
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (char) {
@@ -382,6 +383,16 @@
   function reviewInformation(review, ready) {
     return [(ready || review?.phase === "started") ? review?.summary : "", review?.locations].filter(Boolean).join("\n\n");
   }
+  function draftReviewSummary(details) {
+    if (!details) return "";
+    const before = JSON.stringify(details.validation_before);
+    const after = JSON.stringify(details.validation_after);
+    const split = before === after ? "验证划分：" + after : "验证划分：" + before + " → " + after;
+    const paper = (details.paper_changes || []).map(function (change) {
+      return change.path + ": " + JSON.stringify(change.changed_from) + " → " + JSON.stringify(change.value);
+    });
+    return [split, paper.length ? "偏离论文参考参数：\n" + paper.join("\n") : ""].filter(Boolean).join("\n");
+  }
   function updateReview() {
     const center = panel?.querySelector(".qs-review-center");
     if (!center) return;
@@ -488,6 +499,10 @@
   }
 
   function splitAllocationText() {
+    const policy = state.planSchema?.validation_policy;
+    if (policy && policy.source !== "training_pool" && !state.parameterDraft._repartitionValidation) {
+      return "保留当前方案的验证划分（" + policy.source + "）；这里不按训练池估算样本归属。";
+    }
     const total = Number(state.dataset?.training_pool_size ?? state.dataset?.train_size);
     const fields = state.planSchema?.fields || [];
     const validation = fields.find(function (field) { return ["data.num_val", "warmup.noisy_validation_size", "data.validation_size"].includes(field.path); });
@@ -735,7 +750,13 @@
     const changed = Object.keys(state.parameterDraft).length > 0;
     const timeline = renderTrainingTimeline(fields);
     const schedulePlan = schedules.length ? '<div class="qs-training-plan"><h4>模型训练计划 · 学习率设置</h4>' + (timeline ? '<p class="helper">各阶段独立设置；关闭变化后仍会训练。</p>' : '') + schedules.map(function (group) { return renderScheduleControl(group, fields, Boolean(timeline)); }).join("") + '</div>' : '';
-    return '<div class="qs-parameter-panel">' + timeline + schedulePlan + '<h4>可修改的训练参数</h4><p class="helper" data-qs-split-summary>' + esc(splitAllocationText()) + '</p><div class="qs-parameter-grid">' + defaults.map(function (field) { return renderParameterField(field, segmentablePaths.has(field.path)); }).join("") + '</div>' +
+    const inputSpec = state.planSchema.input_spec_suggestions;
+    const suggestions = inputSpec && Object.keys(inputSpec).length
+      ? '<p class="helper">Dataset input suggestions (not applied): ' + esc(JSON.stringify(inputSpec)) + '</p>' : '';
+    const splitChoice = ["fold", "noisy validation manifest"].includes(state.planSchema.validation_policy?.source) ? "" :
+      '<label class="helper"><input type="checkbox" id="qs-repartition-validation"' +
+      (state.parameterDraft._repartitionValidation ? ' checked' : '') + '> 从原训练池重新划分验证集（不选择则保留当前方案的划分）</label>';
+    return '<div class="qs-parameter-panel">' + suggestions + splitChoice + timeline + schedulePlan + '<h4>可修改的训练参数</h4><p class="helper" data-qs-split-summary>' + esc(splitAllocationText()) + '</p><div class="qs-parameter-grid">' + defaults.map(function (field) { return renderParameterField(field, segmentablePaths.has(field.path)); }).join("") + '</div>' +
       (advanced.length ? '<details class="qs-parameter-advanced"><summary>高级参数（' + advanced.length + '）</summary><div class="qs-parameter-grid">' + advanced.map(function (field) { return renderParameterField(field, segmentablePaths.has(field.path)); }).join("") + '</div></details>' : '') +
       (restricted.length ? '<details class="qs-parameter-advanced"><summary>禁止在 Web 修改的专属参数（' + restricted.length + '）</summary><p class="helper">这些值由配置契约固定；此处仅供查看。</p><div class="qs-parameter-grid">' + restricted.map(function (field) { return renderParameterField(field, false); }).join("") + '</div></details>' : '') +
       (changed ? '<p class="qs-feedback qs-warning">参数已修改。预演或运行前会保存为本次自定义配置并重新检查；不会改动论文原始 Recipe。</p>' : '') + '</div>';
@@ -833,6 +854,11 @@
     document.getElementById("qs-methods-panel")?.addEventListener("toggle", function () { state.methodListExpanded = this.open; });
     document.getElementById("qs-prev")?.addEventListener("click", function () { state.currentStep = Math.max(0, state.currentStep - 1); render(); });
     document.getElementById("qs-next")?.addEventListener("click", advanceQuickStart);
+    document.getElementById("qs-repartition-validation")?.addEventListener("change", function () {
+      if (this.checked) state.parameterDraft._repartitionValidation = true;
+      else delete state.parameterDraft._repartitionValidation;
+      render();
+    });
     panel.querySelectorAll(".qs-carousel-dot").forEach(function (button) { button.addEventListener("click", function () { const target = Number(this.dataset.qsStep); if (!this.disabled) { state.currentStep = target; if (quickStartSteps()[target].id === "review") reviewPlan(); else render(); } }); });
     panel.querySelectorAll(".qs-method-card").forEach(function (button) { button.addEventListener("click", function () { const item = state.methods.find(function (entry) { return entry.paper_id === button.dataset.paper; }); if (!item || !["ready", "needs_input"].includes(item.status)) return; state.selectedPaperId = this.dataset.paper; state.methodInputs = {}; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.methodListExpanded = false; render(); buildPlan(); }); });
     panel.querySelectorAll(".qs-required-input").forEach(function (input) { input.addEventListener("input", function () { state.methodInputs[this.dataset.inputKey] = this.value; }); });
@@ -993,7 +1019,8 @@
     const source = plan.recipe_id ? "recipe=" + encodeURIComponent(plan.recipe_id)
       : plan.generated_config_path ? "path=" + encodeURIComponent(plan.generated_config_path) + "&recipe_hint=" + encodeURIComponent(selected?.recipe_id || "") : "";
     if (!source) return Promise.resolve();
-    return request("/api/config-schema?" + source, undefined, "正在读取参数…").then(function (schema) {
+    const datasetQuery = "&dataset_alias=" + encodeURIComponent(state.dataset?.alias || "");
+    return request("/api/config-schema?" + source + datasetQuery, undefined, "正在读取参数…").then(function (schema) {
       if (!current()) return;
       state.planSchema = schema;
       state.parameterError = "";
@@ -1094,14 +1121,16 @@
       const patches = parameterPatches(true);
       const selected = state.methods.find(function (item) { return item.paper_id === plan.paper_id; });
       const source = plan.recipe_id ? {recipe:plan.recipe_id} : {source_path:plan.generated_config_path, recipe_hint:selected?.recipe_id || ""};
-      const saved = await jsonRequest("/api/quick-start/review-config", {...source, patches, dataset_alias:state.dataset.alias});
+      const saved = await jsonRequest("/api/quick-start/review-config", {...source, patches,
+        dataset_alias:state.dataset.alias, repartition_validation:state.parameterDraft._repartitionValidation === true});
       if (!current()) return;
       state.review.locations = "本次训练保存位置（开始训练时创建）\n运行目录：" + saved.output_dir + "\n配置文件：" + saved.config_path + "\n训练日志、指标与模型权重保存在同一运行目录。";
       updateReview();
       if (!await cli(commandForRun(plan.dry_run_command, plan, saved) + " --review", "validating")) return;
       state.review.phase = "ready";
       state.review.snapshot = {...source, content:saved.content, dataset_alias:state.dataset.alias, run_id:saved.run_id};
-      state.review.summary = currentRunSummary(plan, patches);
+      state.review.details = saved.review_details;
+      state.review.summary = [currentRunSummary(plan, patches), draftReviewSummary(saved.review_details)].filter(Boolean).join("\n");
     } catch (error) {
       if (!current()) return;
       state.review.phase = "error";
@@ -1112,9 +1141,11 @@
   async function executePlan() {
     const review = state.review;
     if (review?.phase !== "ready" || review.signature !== reviewSignature()) return;
+    const acknowledge = review.details?.requires_paper_ack === true;
+    if (acknowledge && !window.confirm("此配置偏离论文参考参数。确认接受 Review 中列出的变化并启动训练？")) return;
     review.phase = "saving"; updateReview();
     try {
-      const response = await fetch("/api/quick-start/training-config", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(review.snapshot)});
+      const response = await fetch("/api/quick-start/training-config", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...review.snapshot, acknowledge_paper_impact:acknowledge})});
       const saved = await response.json();
       if (!response.ok) throw new Error(saved.error || "保存训练配置失败");
       if (state.review !== review || review.signature !== reviewSignature()) return;
@@ -1203,11 +1234,26 @@
     return post("/api/quick-start/register", {path:path, adapter:adapter || ""}, message).then(function (payload) { if (payload.kind !== "dataset") { state.probe = payload; render(); return; } state.dataset = payload.dataset; state.path = payload.dataset.path; state.error = ""; state.selectedPaperId = ""; state.plan = null; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.methodListExpanded = false; state.currentStep = 0; return loadRegistered().then(function () { render(); return loadNoise(); }).then(function () { if (state.noise) state.currentStep = quickStartStepIndex("noise"); render(); }); }).catch(function (error) { state.error = String(error.message || error); render(); return null; });
   }
   function loadNoise() {
-    return request("/api/quick-start/noises?dataset=" + encodeURIComponent(state.dataset.alias), undefined, "正在读取标签与噪声…").then(function (payload) { state.noise = payload; state.nativeRateMode = "unknown"; state.labelsConfirmed = !payload.requires_confirmation; if (["native", "noisy"].includes(payload.dataset_state)) state.noiseSelection = {kind:"native", key:"native", rate:null, seed:state.noiseSelection.seed ?? 1}; else state.noiseSelection = {kind:"clean", key:"clean", rate:null, seed:state.noiseSelection.seed ?? 1}; if (state.selectedPaperId) { state.plan = null; state.planSchema = null; state.methodInputs = {}; } render(); return payload.requires_confirmation ? null : loadMethods().then(recheckSelectedPaper); });
+    const dataset = state.dataset?.alias;
+    if (!dataset) return Promise.resolve();
+    const token = ++noiseToken;
+    const current = () => token === noiseToken && state.dataset?.alias === dataset;
+    return request("/api/quick-start/noises?dataset=" + encodeURIComponent(dataset), undefined, "正在读取标签与噪声…").then(function (payload) {
+      if (!current()) return;
+      state.noise = payload; state.nativeRateMode = "unknown"; state.labelsConfirmed = !payload.requires_confirmation;
+      if (["native", "noisy"].includes(payload.dataset_state)) state.noiseSelection = {kind:"native", key:"native", rate:null, seed:state.noiseSelection.seed ?? 1};
+      else state.noiseSelection = {kind:"clean", key:"clean", rate:null, seed:state.noiseSelection.seed ?? 1};
+      if (state.selectedPaperId) { state.plan = null; state.planSchema = null; state.methodInputs = {}; }
+      render();
+      return payload.requires_confirmation ? null : loadMethods().then(() => { if (current()) return recheckSelectedPaper(); });
+    }).catch(function (error) { if (current()) throw error; });
   }
   function refreshNoiseFacts() {
-    if (!state.dataset) return Promise.resolve();
-    return request("/api/quick-start/noises?dataset=" + encodeURIComponent(state.dataset.alias), undefined, "正在更新标签…").then(function (payload) {
+    const dataset = state.dataset?.alias;
+    if (!dataset) return Promise.resolve();
+    const token = ++noiseToken;
+    return request("/api/quick-start/noises?dataset=" + encodeURIComponent(dataset), undefined, "正在更新标签…").then(function (payload) {
+      if (token !== noiseToken || state.dataset?.alias !== dataset) return;
       if (JSON.stringify(payload) === JSON.stringify(state.noise)) return;
       state.noise = payload;
       state.nativeRateMode = "unknown";
