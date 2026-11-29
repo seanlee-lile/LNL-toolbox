@@ -229,3 +229,15 @@ class _jocor_JoCoRConfigurationTest(unittest.TestCase):
             self.assertIsNone(final['best_selection_accuracy'])
             self.assertEqual(final['last_window_epochs'], 2)
             self.assertAlmostEqual(final['last_window_member_mean_accuracy'], .5)
+
+class JoCoRUnderflowRegressionTest(unittest.TestCase):
+    def test_both_peer_gradients_remain_finite_after_probability_underflow(self):
+        from lnl_toolbox.algorithms.jocor import symmetric_kl_per_sample
+
+        first = torch.tensor([[1000.0, -1000.0]], requires_grad=True)
+        second = torch.tensor([[-1000.0, 1000.0]], requires_grad=True)
+        value = symmetric_kl_per_sample(first, second).sum()
+        value.backward()
+        self.assertEqual(value.item(), 4000.0)
+        self.assertTrue(torch.isfinite(first.grad).all())
+        self.assertTrue(torch.isfinite(second.grad).all())

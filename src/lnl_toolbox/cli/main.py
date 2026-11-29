@@ -96,7 +96,14 @@ def build_parser() -> argparse.ArgumentParser:
             "lnl run <source> --dry-run -> lnl run <source>"
         ),
     )
+    parser.add_argument("--lang", choices=("zh", "en"), help="Terminal language")
     sub = parser.add_subparsers(dest="command", required=True)
+    show = sub.add_parser("show", help="Show a paper")
+    show.add_argument("paper_id")
+    edit = sub.add_parser("edit", help="Interactively edit and save a paper YAML")
+    edit.add_argument("paper_id")
+    language = sub.add_parser("language", help="Save the terminal language")
+    language.add_argument("value", choices=("zh", "en"))
     start = sub.add_parser("start", help="Guide a data-first experiment through setup and review")
     start.add_argument("--dry-run", action="store_true", help="Stop after review; do not launch training")
 
@@ -138,7 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = sub.add_parser("validate", help="训练前静态检查配置")
     _source_options(validate)
-    validate.add_argument("--check-data", action="store_true")
+    checks = validate.add_mutually_exclusive_group()
+    checks.add_argument("--check-data", action="store_true", default=True, help=argparse.SUPPRESS)
+    checks.add_argument("--no-check-data", dest="check_data", action="store_false")
 
     run = sub.add_parser("run", help="运行内置 recipe 或自定义配置")
     _source_options(run)
@@ -1053,9 +1062,11 @@ def _paper_list(args: argparse.Namespace) -> int:
 def _paper_show(paper: PaperSpec) -> int:
     recipes = {item.id: item for item in discover_recipes(include_conditional=True)}
     print(f"{paper.acronym}: {paper.title}")
-    print(f"出处: {paper.venue} {paper.year} | {paper.source_url}")
-    print(f"问题: {paper.summary}")
-    print(f"核心机制: {paper.mechanism}")
+    from lnl_toolbox.cli.i18n import text
+
+    print(f"{text('出处', 'Source')}: {paper.venue} {paper.year} | {paper.source_url}")
+    print(f"{text('问题', 'Problem')}: {paper.summary}")
+    print(f"{text('核心机制', 'Mechanism')}: {paper.mechanism}")
     print("\nToolbox 生命周期:")
     for index, stage in enumerate(paper.lifecycle, 1):
         print(f"  {index}. {stage}")
@@ -1618,10 +1629,59 @@ def _ports_command(args: argparse.Namespace) -> int:
     return cleanup_ports(args.ports, dry_run=args.dry_run)
 
 
+def _edit_paper_interactively(paper_id: str) -> int:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("lnl edit requires an interactive terminal")
+    from lnl_toolbox.catalog import recipe_by_id
+    from lnl_toolbox.cli.paper_editor import PaperDraft, edit_interactively
+    from lnl_toolbox.cli.i18n import text
+    import yaml
+
+    paper = paper_by_id(paper_id)
+    selection = next((item for item in paper.configs if item.profile == "reproduction"), None)
+    if selection is None:
+        raise ValueError(f"No formal recipe for {paper_id}")
+    recipe = recipe_by_id(selection.recipe_id)
+    draft = PaperDraft(load_recipe_config(recipe), recipe=recipe.id)
+    if not edit_interactively(draft, standalone=True):
+        return 0
+    path = input(text("另存 YAML 路径：", "Save YAML path: ")).strip()
+    if not path:
+        return 0
+    output = Path(path).expanduser()
+    if output.suffix.lower() not in {".yaml", ".yml"}:
+        raise ValueError("draft output must be a YAML path")
+    effective = draft.effective(for_review=True)
+    from lnl_toolbox.parameters import draft_review_details
+
+    review = draft_review_details(draft.config, effective)
+    if review["requires_paper_ack"]:
+        for item in review["paper_changes"]:
+            print(f"{item['path']}: {item['changed_from']} -> {item['value']}")
+        if input("Type accept to acknowledge changes: ").strip() != "accept":
+            return 0
+        effective = draft.effective(acknowledge_paper_impact=True)
+    with output.open("x", encoding="utf-8") as stream:
+        yaml.safe_dump(effective, stream, sort_keys=False, allow_unicode=True)
+    print(output)
+    return 0
+
+
 def main(argv: list[str] | None = None, *, _reviewed_recipe: str | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    from lnl_toolbox.cli.i18n import reset_language, save_language, select_language, text
+
+    token = select_language(args.lang)
     try:
+        if args.command == "language":
+            save_language(args.value)
+            print("语言偏好已保存。" if args.value == "zh" else "Language preference saved.")
+            return 0
+        if args.command == "show":
+            return _paper_show(paper_by_id(args.paper_id))
+        if args.command == "edit":
+            return _edit_paper_interactively(args.paper_id)
         if args.command == "start":
             from lnl_toolbox.cli.quick_start import start
 
@@ -1668,8 +1728,10 @@ def main(argv: list[str] | None = None, *, _reviewed_recipe: str | None = None) 
                 return _paper_show(paper_by_id(args.paper_id))
             return _paper_config(args)
     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
-        print(f"错误: {exc}", file=sys.stderr)
+        print(f"{text('错误', 'Error')}: {exc}", file=sys.stderr)
         return 2
+    finally:
+        reset_language(token)
     parser.error("unknown command")
     return 2
 

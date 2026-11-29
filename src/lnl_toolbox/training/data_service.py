@@ -1537,7 +1537,33 @@ class DataService:
         return self.catalog.get(name)
 
     def apply(self, config: Mapping[str, Any], name: object) -> dict[str, Any]:
-        return self.catalog.apply(config, name)
+        result = self.catalog.apply(config, name)
+        record = self.catalog.get(name)
+        profile = getattr(record, "profile", None) or {}
+        num_classes = profile.get("num_classes")
+        if num_classes is not None:
+            result["data"]["num_classes"] = int(num_classes)
+        previous = config.get("local_dataset") or {}
+        old_data_name = (config.get("data") or {}).get("name")
+        source_changed = old_data_name and old_data_name != result["data"].get("name")
+        source_changed = source_changed or (
+            previous.get("source_signature")
+            and previous["source_signature"] != result["local_dataset"]["source_signature"]
+        )
+        noise = result.get("noise") or {}
+        pipeline = result.get("pipeline") or {}
+        if (
+            source_changed
+            and (noise.get("type") or noise.get("name")) in {"native", "real_world"}
+            and pipeline.get("pretraining_protocol") == "loss_correction"
+            and (pipeline.get("transition_estimator") or {}).get("name") == "known"
+        ):
+            from lnl_toolbox.quickstart.templates import configure_loss_correction_transition
+
+            noise.pop("transition_matrix", None)
+            pipeline["transition_estimator"] = {"name": "anchor"}
+            configure_loss_correction_transition(result)
+        return result
 
     def validate_cal_external_labels(self, config: Mapping[str, Any]) -> dict[str, Any]:
         """Validate CAL's external clean/noisy label artifact without leaking labels."""

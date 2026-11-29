@@ -32,11 +32,21 @@ class TrainingStatusTest(unittest.TestCase):
         result = training_snapshot(context, lines=iter([json.dumps(row)]), running=True,
                                    returncode=None, cancel_requested=False)
         self.assertEqual((result.stage, result.total_epochs, result.eta_seconds), ("transition", 5, 3.75))
+        self.assertEqual(result.estimated_total_seconds, 6.25)
         self.assertEqual((result.accuracy_split, result.displayed_accuracy), ("noisy_validation", 0.6))
         stopped = training_snapshot(context, lines=[json.dumps(row)], running=False,
                                     returncode=1, cancel_requested=True)
         self.assertEqual(stopped.state, "cancelled")
         self.assertIsNone(stopped.eta_seconds)
+
+    def test_final_summary_does_not_replace_last_stage_progress(self):
+        context = TrainingContext(None, None, "run", 120)
+        rows = [{"event": "epoch", "stage": "warmup", "stage_epoch": 2, "total_epochs": 5},
+                {"event": "final", "test_accuracy": 0.9}]
+        result = training_snapshot(context, lines=map(json.dumps, rows), running=False,
+                                   returncode=0, cancel_requested=False)
+        self.assertEqual((result.state, result.stage, result.completed_epoch, result.total_epochs),
+                         ("completed", "warmup", 2, 5))
 
     def test_step_budget_and_flushed_step_are_used(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

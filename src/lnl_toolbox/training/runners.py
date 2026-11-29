@@ -286,6 +286,15 @@ def _classification_data(
     )
 
 
+def can_prepare_mentor_teacher(config: Mapping[str, Any]) -> bool:
+    """Teacher feedback requires noisy observations alongside trusted labels."""
+    noise = config.get("noise") or {}
+    if not isinstance(noise, Mapping):
+        return False
+    kind = str(noise.get("name", noise.get("type", "clean"))).strip().lower()
+    return bool(noise.get("manifest")) or kind not in {"", "clean", "external"}
+
+
 def _supervised_requirements(config: Mapping[str, Any]) -> MethodRequirements | None:
     risk = _component_name(config, "pipeline", "risk_corrector")
     weight = _component_name(config, "pipeline", "weight_provider")
@@ -311,6 +320,15 @@ def _supervised_requirements(config: Mapping[str, Any]) -> MethodRequirements | 
             required_config_inputs=inputs,
         )
     if weight == "mentornet":
+        provider = (config.get("pipeline") or {}).get("weight_provider") or {}
+        if not provider.get("artifact_path") and can_prepare_mentor_teacher(config):
+            return MethodRequirements(
+                method="mentornet", supported_modalities=frozenset({Modality.IMAGE}),
+                supports_native_noisy_labels=True,
+                requires_clean_train_labels=True,
+                data_requirements=_classification_data(validation="clean"),
+                implemented_variant="seed_derived_artifact_weight_provider",
+            )
         return MethodRequirements(
             method="mentornet",
             supports_native_noisy_labels=True,
@@ -777,7 +795,6 @@ def create_runner_registry() -> RunnerRegistry:
         "binary",
         "lnl_toolbox.training.binary_experiment",
         "run_binary_experiment",
-        supports_resume=False,
         budget_path=None,
         requirements_provider=_binary_requirements,
     )

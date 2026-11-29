@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from lnl_toolbox.cli.paper_editor import PaperDraft
+from lnl_toolbox.cli.paper_editor import PaperDraft, edit_interactively
+from lnl_toolbox.cli.i18n import text
 from lnl_toolbox.noise.quickstart_catalog import quick_start_noise_spec
 from lnl_toolbox.quickstart.models import QuickStartNoiseSelection
 from lnl_toolbox.quickstart.service import QuickStartService
@@ -74,10 +76,12 @@ def _noise(service, dataset, read, write):
     return QuickStartNoiseSelection("synthetic", key, rate=rate, seed=1, transition_matrix=matrix)
 
 
-def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False) -> int:
+def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False, guided=None) -> int:
     from lnl_toolbox.cli.main import _load_source, build_parser, main
 
     service = service or QuickStartService()
+    if guided is None:
+        guided = read is None and sys.stdin.isatty() and sys.stdout.isatty()
     read = read or _terminal_read
     step, dataset, noise, plan, draft = 0, "", None, None, None
     draft_selection = None
@@ -87,7 +91,17 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False)
             if step == 0:
                 rows = service.data_service.list_datasets()
                 write("1/5 Dataset aliases: " + ", ".join(row.name for row in rows))
-                dataset = read("Registered dataset alias (q to quit): ").strip()
+                dataset = read(text("已登记数据集（new 登记，q 退出）：", "Dataset alias (new to register, q to quit): ")).strip()
+                if dataset == "new":
+                    path = read(text("数据目录或压缩包：", "Dataset directory or archive: ")).strip()
+                    result = service.register_and_inspect(path)
+                    if getattr(result, "status", None) == "ambiguous":
+                        write(", ".join(item.adapter for item in result.candidates))
+                        adapter = read(text("选择适配器：", "Choose adapter: ")).strip()
+                        result = service.register_and_inspect(path, selected_adapter=adapter)
+                    dataset = getattr(result, "alias", "")
+                    if not dataset:
+                        raise ValueError(f"Could not recognize dataset: {path}")
                 if dataset in {"q", "back"}:
                     return 0
                 service.noise_options(dataset)
@@ -98,6 +112,17 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False)
                 if noise == "back":
                     step -= 1
                     continue
+                if guided:
+                    raw_seed = read(text("实验随机种子 [1]：", "Experiment seed [1]: ")).strip()
+                    if raw_seed == "back":
+                        step -= 1
+                        continue
+                    if raw_seed == "q":
+                        return 0
+                    seed = int(raw_seed or 1)
+                    if seed < 0:
+                        raise ValueError("Experiment seed must be nonnegative")
+                    noise = replace(noise, seed=seed)
             elif step == 2:
                 options = {entry.paper_id: entry for entry in service.method_options(dataset, noise)
                            if entry.status in {"ready", "needs_input"}}
@@ -153,6 +178,9 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False)
                     if field["path"].endswith(("model.name", "scheduler.name")) and field.get("choices"):
                         write(f"{field['path']}: " + ", ".join(choice["value"] for choice in field["choices"]))
             elif step == 3:
+                if guided:
+                    step = 4 if edit_interactively(draft) else 2
+                    continue
                 write("4/5 Draft fields: " + ", ".join(draft.fields))
                 command = read("path=value, split training_pool, split preserve, undo, back, q, or Enter to review: ").strip()
                 if command == "q":
@@ -177,7 +205,8 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False)
                 write("Draft overrides: " + ", ".join(draft.argv[1::2]))
                 with TemporaryDirectory(prefix="lnl-start-") as directory:
                     command_argv = argv
-                    if draft.argv or draft.repartition_validation:
+                    seed_changed = guided and noise.seed != draft.config.get("seed")
+                    if draft.argv or draft.repartition_validation or seed_changed:
                         import yaml
                         from lnl_toolbox.parameters import draft_review_details
 
@@ -192,6 +221,10 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False)
                                 step = 3
                                 continue
                             effective = draft.effective(acknowledge_paper_impact=True)
+                        if seed_changed:
+                            effective["seed"] = noise.seed
+                            if noise.kind == "synthetic":
+                                effective.setdefault("noise", {})["seed"] = noise.seed
                         path = Path(directory) / "reviewed.yaml"
                         path.write_text(yaml.safe_dump(effective, sort_keys=False, allow_unicode=True), encoding="utf-8")
                         command_argv = ["run", "--config", str(path), "--project-root", str(project), *argv[-2:]]

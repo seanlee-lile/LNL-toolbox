@@ -144,11 +144,10 @@ class Clothing1MAdapter:
         del seed
         if split not in self._defaults:
             raise UnsupportedDatasetSplitError(f"Clothing1M does not provide split {split!r}")
-        if split == "clean_train" and not spec.options.get("clean_train_manifest"):
-            raise UnsupportedDatasetSplitError(
-                "Clothing1M clean_train requires explicit data.clean_train_manifest"
-            )
-        keys = _read_key_list(self._manifest(spec, split))
+        manifest = self._manifest(spec, split)
+        if split == "clean_train" and not manifest.is_file() and not spec.options.get("clean_train_manifest"):
+            raise UnsupportedDatasetSplitError("Clothing1M clean training key list is not installed")
+        keys = _read_key_list(manifest)
         mapping = _read_label_kv(self._labels(spec, split), num_classes=14)
         missing = [key for key in keys if key not in mapping]
         if missing:

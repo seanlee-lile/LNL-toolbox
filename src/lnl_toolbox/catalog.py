@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib import metadata, resources
 import json
 import math
@@ -15,7 +16,7 @@ from typing import Any, Literal
 
 from lnl_toolbox.cli import repository_root
 from lnl_toolbox.core.config_schema import normalize_experiment_config
-from lnl_toolbox.training.runners import RunnerSpec, resolve_runner
+from lnl_toolbox.training.runners import RunnerSpec, can_prepare_mentor_teacher, resolve_runner
 
 
 _MENTORNET_TEACHER_CONFIG = Path(
@@ -74,7 +75,8 @@ class PaperSpec:
     availability: str
 
 
-def load_yaml(path: Path, *, check_parameters: bool = False) -> dict[str, Any]:
+@lru_cache(maxsize=512)
+def _parsed_yaml(path: Path, revision: tuple[int, int, int]) -> dict[str, Any]:
     try:
         import yaml
     except ImportError as exc:
@@ -86,6 +88,13 @@ def load_yaml(path: Path, *, check_parameters: bool = False) -> dict[str, Any]:
     value = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
     if not isinstance(value, Mapping):
         raise ValueError(f"configuration must contain a YAML mapping: {path}")
+    return dict(value)
+
+
+def load_yaml(path: Path, *, check_parameters: bool = False) -> dict[str, Any]:
+    path = Path(path).resolve()
+    stat = path.stat()
+    value = deepcopy(_parsed_yaml(path, (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)))
     if check_parameters:
         errors = _config_parameter_errors(value)
         if errors:
@@ -763,7 +772,21 @@ def _validate_dedicated_runner(config: Mapping[str, Any], runner: str) -> None:
         # use the paper's explicit Moore-Penrose default above.
         if "ridge" in cwd and float(cwd.get("ridge", 0.0)) < 0.0:
             raise ValueError("cwd.ridge must be non-negative")
-        if str(cwd.get("variant", "")).lower() != "multiclass":
+        if str(cwd.get("variant", "")).lower() == "multiclass":
+            stage = cwd.get("transition_stage")
+            if stage is None and not cwd.get("transition_artifact"):
+                raise ValueError("CWD multiclass requires cwd.transition_stage or an existing transition_artifact")
+            if stage is not None:
+                if cwd.get("transition_artifact"):
+                    raise ValueError("CWD transition_stage and transition_artifact are mutually exclusive")
+                if not isinstance(stage, Mapping) or int(stage.get("epochs", 0)) < 1:
+                    raise ValueError("CWD transition_stage requires positive epochs")
+                for key in ("model", "optimizer", "scheduler"):
+                    if not isinstance(stage.get(key), Mapping):
+                        raise ValueError(f"CWD transition_stage requires a {key} mapping")
+                if float(stage.get("lambda_volume", -1)) < 0:
+                    raise ValueError("CWD transition_stage requires non-negative lambda_volume")
+        else:
             data = _require_mapping(config, "data")
             folds = int(data.get("folds", 0))
             fold_index = int(data.get("fold_index", -1))
@@ -991,11 +1014,13 @@ def _config_parameter_errors(config: Mapping[str, Any]) -> list[str]:
                 # one nesting depth. Match the actual model factory contracts.
                 model_name = str(value.get("name", "preact_resnet18")).lower()
                 choices = {
-                    "resnet32": "standard loss_correction",
-                    "resnet44": "standard loss_correction",
-                    "preact_resnet18": "standard dss_author",
+                    "resnet32": "standard loss_correction loss_correction_specific",
+                    "resnet44": "standard loss_correction loss_correction_specific",
+                    "preact_resnet18": "standard dss_author dss_specific",
                     "resnet18": "standard imagenet_standard",
                     "resnet34": "standard imagenet_standard",
+                    "resnet50": "standard imagenet_standard",
+                    "resnet101": "standard imagenet_standard",
                 }.get(model_name, "standard")
             elif key == "name" and "loss" in parts:
                 choices = "ce cross_entropy nce mae gce rce apl nce_rce nce_mae"
@@ -1261,7 +1286,7 @@ def validate_config(config: Mapping[str, Any], *, check_data: bool = False) -> R
         if isinstance(provider, Mapping) and str(provider.get("name", "")).lower() == "mentornet":
             status = mentornet_preparation_status(config)
             assert status is not None
-            if not status["artifact_ready"]:
+            if (provider.get("artifact_path") or not can_prepare_mentor_teacher(config)) and not status["artifact_ready"]:
                 guidance = ""
                 commands = status["commands"]
                 if commands:

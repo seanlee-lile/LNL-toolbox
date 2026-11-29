@@ -160,3 +160,18 @@ class _hyperparameters_HyperparameterTest(unittest.TestCase):
             sample_parameters('fixture', 1, {'alpha': ()})
         with self.assertRaisesRegex(TypeError, 'JSON-compatible'):
             sample_parameters('fixture', 1, {'alpha': (object(),)})
+
+class YamlCacheRegressionTest(unittest.TestCase):
+    def test_cached_data_is_isolated_and_file_updates_are_visible(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from lnl_toolbox.catalog import load_yaml
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "config.yaml"
+            path.write_text("data: {name: cifar10}\n", encoding="utf-8")
+            config = load_yaml(path)
+            config["data"]["name"] = "changed"
+            self.assertEqual(load_yaml(path)["data"]["name"], "cifar10")
+            path.write_text("data: {name: cifar100}\n", encoding="utf-8")
+            self.assertEqual(load_yaml(path)["data"]["name"], "cifar100")

@@ -6,11 +6,29 @@
 
   function text(value) { return value == null ? "-" : String(value); }
 
+  function duration(seconds) {
+    if (seconds < 60) return seconds.toFixed(1) + " 秒";
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return minutes + " 分钟";
+    return Math.floor(minutes / 60) + " 小时 " + (minutes % 60) + " 分钟";
+  }
+
   function simpleSummary(training) {
     if (!training) return "";
     const labels = {starting: "正在启动", running: "训练中", completed: "已完成", failed: "训练失败", cancelled: "已取消"};
+    const stages = {
+      warmup: "预热", pretraining: "预训练", stage1: "预训练",
+      mentor_feedback: "反馈模型训练", mentor_teacher: "导师模型训练",
+      posterior: "后验模型训练", transition: "转移矩阵估计",
+      cwd_transition: "转移矩阵估计", transition_initialization: "初始化转移矩阵",
+      statistics: "估计类别统计量", gda: "拟合类别分布", precorrection: "预校正标签",
+      classifier_initialization: "分类器初始化", correction_training: "校正训练",
+      correction: "校正训练", revision: "修正训练", diffusion: "扩散训练", ensemble: "集成校准",
+      main: "正式训练", final: "正式训练", final_training: "正式训练",
+      robust: "正式训练", cwd: "正式训练",
+    };
     const parts = [labels[training.state] || training.state];
-    if (training.stage) parts.push("阶段：" + training.stage);
+    if (training.stage) parts.push("阶段：" + (stages[training.stage] || training.stage));
     if (training.fold_number != null) {
       parts.push("fold " + training.fold_number + (training.total_folds ? "/" + training.total_folds : ""));
     }
@@ -22,7 +40,10 @@
       parts.push("总 epoch：" + training.total_epochs);
     }
     if (training.warning) parts.push("状态读取提示：" + training.warning);
-    if (training.epoch_seconds != null) parts.push("本轮 " + training.epoch_seconds.toFixed(1) + " s");
+    if (Number.isFinite(training.epoch_seconds)) parts.push("本轮耗时 " + duration(training.epoch_seconds));
+    if (training.state === "running" && Number.isFinite(training.estimated_total_seconds)) {
+      parts.push("预计本阶段总耗时 " + duration(training.estimated_total_seconds));
+    }
     if (training.eta_seconds != null) parts.push("本阶段估计剩余 " + Math.ceil(training.eta_seconds) + " s");
     if (training.displayed_accuracy != null && training.accuracy_split) {
       const splits = {clean_validation: "干净验证", noisy_validation: "带噪验证", validation: "验证", test: "测试"};

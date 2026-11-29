@@ -223,7 +223,8 @@ class ExperimentServiceDataContractTests(unittest.TestCase):
         run = root / "unfinished"
         run.mkdir()
         checkpoint = run / "last.pt"
-        checkpoint.write_bytes(b"runner-owned checkpoint")
+        torch.save({"test_marker": "runner-owned checkpoint"}, checkpoint)
+        checkpoint_before = checkpoint.read_bytes()
         (run / "resolved_config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         with patch.object(RunnerSpec, "invoke", autospec=True, return_value=output) as invoke:
             self.assertEqual(self.service.run(config, output), output)
@@ -250,7 +251,7 @@ class ExperimentServiceDataContractTests(unittest.TestCase):
             self.assertEqual(runner.name, "supervised")
             self.assertEqual((candidate, output_arg, resume_arg), (expected, run, checkpoint))
         self.assertFalse(output.exists())
-        self.assertEqual(checkpoint.read_bytes(), b"runner-owned checkpoint")
+        self.assertEqual(checkpoint.read_bytes(), checkpoint_before)
 
     def test_run_and_unfinished_resume_refresh_replaced_artifact(self) -> None:
         root = Path(self.temp.name)
@@ -261,7 +262,7 @@ class ExperimentServiceDataContractTests(unittest.TestCase):
         config["noise"].update(path=str(artifact), clean_key="clean", noisy_key="noisy")
         run = root / "unfinished"
         run.mkdir()
-        (run / "last.pt").write_bytes(b"runner-owned checkpoint")
+        torch.save({"test_marker": "runner-owned checkpoint"}, run / "last.pt")
         (run / "resolved_config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         before = {p.name: p.read_bytes() for p in run.iterdir()}
         for resume in (False, True):

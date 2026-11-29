@@ -593,7 +593,11 @@ class QuickStartServiceTests(unittest.TestCase):
                     if kind == "native" and paper.id in {
                         "coteaching", "dividemix", "dual-t", "upm", "volminnet", "cnlcu", "pcse"
                     }:
-                        self.service.experiment_service.preflight(candidate, check_data=False)
+                        if candidate["data"].get("num_classes") == 2 and paper.id in {"volminnet", "pcse"}:
+                            with self.assertRaisesRegex(ValueError, "num_classes >= 3"):
+                                self.service.experiment_service.preflight(candidate, check_data=False)
+                        else:
+                            self.service.experiment_service.preflight(candidate, check_data=False)
 
     def test_jocor_estimate_defaults_and_native_unknown_input(self) -> None:
         from lnl_toolbox.catalog import load_yaml

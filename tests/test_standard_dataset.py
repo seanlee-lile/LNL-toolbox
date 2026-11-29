@@ -193,3 +193,30 @@ class StandardDatasetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class NativeDatasetCompatibilityRegressionTest(unittest.TestCase):
+    def test_cifar10n_binary_mapping_uses_observed_labels(self):
+        from unittest.mock import patch
+        from lnl_toolbox.data.cifar_n import CifarNAdapter, CifarNWorstBinaryAdapter
+        from lnl_toolbox.data.contracts import RawDatasetSplit
+
+        adapter = CifarNWorstBinaryAdapter()
+        raw = RawDatasetSplit(np.zeros((3, 2)), np.asarray([0, 2, 9]),
+                              np.asarray([3, 5, 9]), "cifar10n", "train", 10,
+                              clean_targets=np.asarray([2, 0, 9]))
+        with patch.object(CifarNAdapter, "load", return_value=raw):
+            binary = adapter.load(DataSpec(adapter.name, options={"noise_variant": "worse_label"}), "train", seed=1)
+        np.testing.assert_array_equal(binary.observed_targets, [0, 1, 0])
+        np.testing.assert_array_equal(binary.global_indices, [3, 5, 9])
+        self.assertIsNone(binary.clean_targets)
+
+    def test_clothing_clean_train_uses_default_manifest(self):
+        from lnl_toolbox.data.real_noise import Clothing1MAdapter
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "clean_train_key_list.txt").write_text("a.jpg\n", encoding="utf-8")
+            (root / "clean_label_kv.txt").write_text("a.jpg 2\n", encoding="utf-8")
+            Image.new("RGB", (8, 8)).save(root / "a.jpg")
+            split = Clothing1MAdapter().load(DataSpec("clothing1m", root), "clean_train", seed=1)
+            np.testing.assert_array_equal(split.observed_targets, [2])

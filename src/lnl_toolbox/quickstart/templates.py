@@ -441,8 +441,14 @@ def adapt_method_template(
         if path_text == "noise_rate_prior":
             continue
         path = tuple(str(part) for part in str(path_text).split("."))
-        if path:
-            _set(candidate, path, value)
+        if not path or any(not part for part in path):
+            continue
+        source_fields = {"name", "root", "path", "noise_path", "labels_path", "annotation_root", "seed"}
+        if path[0] in {"seed", "noise", "local_dataset"} or (
+            path[0] == "data" and (len(path) == 1 or path[1] in source_fields)
+        ):
+            raise ValueError(f"请在数据集或标签噪声步骤修改：{path_text}")
+        _set(candidate, path, value)
     if noise_selection.seed is not None:
         candidate["seed"] = int(noise_selection.seed)
     # Loss Correction automatically uses T only when the selected noise

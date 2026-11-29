@@ -329,6 +329,8 @@ eval(quote + workflow + 'console.log(compatibilityWorkflowCommand("run"));');
                     saved = post("/api/quick-start/review-config", {"recipe": "binary-risk-natarajan-reproduction", "patches": []})
                     self.assertFalse(Path(saved["output_dir"]).exists())
                     self.assertEqual(Path(saved["config_path"]).parent, Path(saved["output_dir"]))
+                    self.assertRegex(Path(saved["output_dir"]).name,
+                                     r"^binary-risk_\d{8}-\d{6}-\d{6}_.+$")
                     for command in (f'lnl validate --config "{saved["path"]}"', f'lnl run --config "{saved["path"]}" --output-dir "{saved["output_dir"]}" --dry-run --review'):
                         job = wait(post("/api/run", {"command": command}))
                         self.assertEqual(job["returncode"], 0, "\n".join(job["lines"]))
@@ -348,6 +350,34 @@ eval(quote + workflow + 'console.log(compatibilityWorkflowCommand("run"));');
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+    def test_named_review_directory_is_the_actual_training_directory(self):
+        from lnl_toolbox.cli.main import main
+
+        recipe = command_console.ROOT / "configs/methods/binary-risk/synthetic-binary-2d-rcn20-10-1epoch.yaml"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.yaml"
+            source.write_bytes(recipe.read_bytes())
+            with mock.patch.object(command_console, "ROOT", root), mock.patch.object(
+                command_console, "_builtin_config_paths", return_value=set()
+            ):
+                request = {"source_path": str(source), "patches": []}
+                review = command_console._quick_start_config(request, review=True)
+                run_dir = Path(review["output_dir"])
+                self.assertFalse(run_dir.exists())
+                self.assertRegex(run_dir.name, r"^binary_\d{8}-\d{6}-\d{6}_synthetic_binary_2d$")
+                snapshot = {"source_path": str(source), "run_id": review["run_id"], "content": review["content"]}
+                with self.assertRaisesRegex(ValueError, "Review"):
+                    command_console._quick_start_config({**snapshot, "content": "other"}, review=False)
+                launch = command_console._quick_start_config(snapshot, review=False)
+                command_console._cleanup_review_file(review["path"])
+                self.assertEqual(Path(launch["output_dir"]), run_dir)
+                self.assertEqual(Path(launch["config_path"]), run_dir / "config.yaml")
+            self.assertEqual(main(["run", "--config", launch["config_path"], "--output-dir", str(run_dir)]), 0)
+            self.assertTrue((run_dir / "final_metrics.json").is_file())
+            self.assertTrue((run_dir / "last.pt").is_file())
 
 
     def test_web_server_refuses_second_listener_on_same_port(self):

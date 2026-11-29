@@ -187,6 +187,28 @@ class _binary_preprocessing_BinaryPreprocessingTest(unittest.TestCase):
 
 class _binary_training_BinaryTrainingTest(unittest.TestCase):
 
+    def test_resume_from_directory_continues_next_epoch(self):
+        from unittest.mock import patch
+        from lnl_toolbox.training.service import ExperimentService
+        from lnl_toolbox.training.checkpoint import atomic_save
+        config = {'seed': 4, 'execution': {'runner': 'binary'}, 'data': {'name': 'synthetic_binary_2d', 'train_size': 20, 'test_size': 8},
+                  'noise': {'name': 'binary_asymmetric_rcn', 'rho_positive': 0.2, 'rho_negative': 0.1},
+                  'risk': {'name': 'natarajan', 'rho_positive': 0.2, 'rho_negative': 0.1},
+                  'loader': {'batch_size': 5, 'num_workers': 0}, 'model': {'name': 'linear'},
+                  'trainer': {'epochs': 2}, 'optimizer': {'name': 'sgd', 'lr': 0.01}}
+        def interrupt(payload, path):
+            atomic_save(payload, path)
+            if Path(path).name == 'last.pt':
+                raise RuntimeError('simulated interruption')
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / 'run'
+            with patch('lnl_toolbox.training.checkpoint.atomic_save', side_effect=interrupt):
+                with self.assertRaisesRegex(RuntimeError, 'simulated interruption'):
+                    ExperimentService().run(config, run_dir)
+            self.assertEqual(torch.load(run_dir / 'last.pt', map_location='cpu', weights_only=False)['completed_epoch'], 0)
+            ExperimentService().resume(run_dir)
+            self.assertEqual(torch.load(run_dir / 'last.pt', map_location='cpu', weights_only=False)['completed_epoch'], 1)
+
     def test_risk_name_is_validated_before_loading_data(self) -> None:
         from unittest.mock import patch
         config = {'data': {'name': 'synthetic_binary_2d'}, 'epochs': 1,

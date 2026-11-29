@@ -33,11 +33,21 @@ def _selection(body: Mapping[str, object]) -> QuickStartNoiseSelection:
     if not isinstance(raw, Mapping):
         raise ValueError("Quick Start request requires noise selection")
     rate = raw.get("rate")
+    seed = raw.get("seed")
+    if seed is None or seed == "":
+        seed = None
+    elif not (
+        (type(seed) is int and seed >= 0)
+        or (isinstance(seed, str) and seed.isascii() and seed.isdecimal())
+    ):
+        raise ValueError("实验随机种子必须是非负整数")
+    else:
+        seed = int(seed)
     return QuickStartNoiseSelection(
         kind=str(raw.get("kind", "clean")),
         key=str(raw.get("key", "clean")),
         rate=None if rate in {None, ""} else float(rate),
-        seed=None if raw.get("seed") in {None, ""} else int(raw["seed"]),
+        seed=seed,
         rho_positive=None if raw.get("rho_positive") in {None, ""} else float(raw["rho_positive"]),
         rho_negative=None if raw.get("rho_negative") in {None, ""} else float(raw["rho_negative"]),
         transition_matrix=(None if not raw.get("transition_matrix") else tuple(

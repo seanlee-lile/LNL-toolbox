@@ -330,3 +330,28 @@ class L2RWPreparedDataIsolationTest(unittest.TestCase):
             before = checkpoint.read_bytes()
             self.assertEqual(run_experiment(config, resume=checkpoint), run_dir)
             self.assertEqual(checkpoint.read_bytes(), before)
+
+class L2RWCudaResumeRegressionTest(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_resume_round_trips_cpu_loader_rng_on_cuda(self):
+        from unittest.mock import patch
+        from lnl_toolbox.training.checkpoint import atomic_save
+        from lnl_toolbox.training.l2rw_experiment import run_l2rw_experiment
+
+        path = _l2rw_training_ROOT / "configs/methods/l2rw/synthetic-multiclass-sym20-smoke.yaml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["trainer"].update(epochs=2, device="cuda")
+
+        def interrupt(payload, path):
+            atomic_save(payload, path)
+            if Path(path).name == "last.pt":
+                raise RuntimeError("simulated interruption")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("lnl_toolbox.training.l2rw_experiment.atomic_save", side_effect=interrupt):
+                with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+                    run_l2rw_experiment(config, root)
+            run_l2rw_experiment(config, resume=root / "last.pt")
+            payload = torch.load(root / "last.pt", map_location="cpu", weights_only=False)
+            self.assertEqual(payload["completed_epoch"], 1)

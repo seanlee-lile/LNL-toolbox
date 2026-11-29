@@ -385,6 +385,22 @@ class QuickStartService:
     def _plan_id(dataset_alias: str, paper_id: str) -> str:
         return f"{dataset_alias}-{paper_id}-{uuid.uuid4().hex[:10]}"
 
+    @staticmethod
+    def _external_label_summary(config: Mapping[str, Any]) -> tuple[str, ...]:
+        noise = config.get("noise") or {}
+        if noise.get("name") != "external_torch":
+            return ()
+        import numpy as np
+        import torch
+
+        payload = torch.load(Path(str(noise["path"])), map_location="cpu", weights_only=True)
+        clean = np.asarray(payload[noise["clean_key"]])
+        observed = np.asarray(payload[noise["noisy_key"]])
+        if clean.ndim != 1 or clean.shape != observed.shape or not clean.size:
+            raise ValueError("External labels must be non-empty aligned vectors")
+        rate = float(np.mean(clean != observed))
+        return (f"外部标签：{clean.size} 行，实测噪声率 {rate:.3f}",)
+
     def build_plan(
         self,
         *,
@@ -481,6 +497,7 @@ class QuickStartService:
 
         try:
             self.experiment_service.preflight(candidate, check_data=False)
+            details += self._external_label_summary(candidate)
         except Exception as exc:
             return QuickStartPlan(
                 plan_id, dataset_alias, paper.id, paper.acronym, noise_selection,
@@ -489,7 +506,7 @@ class QuickStartService:
             )
         self.artifact_root.joinpath("configs").mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        stem = f"{stamp}-{dataset_alias}-{paper.id}-{noise_selection.key}"
+        stem = f"{stamp}-{plan_id}-{noise_selection.key}"
         config_path = self.artifact_root / "configs" / f"{stem}.yaml"
         provenance_path = config_path.with_suffix(".json")
         output_dir = self.artifact_root / "runs" / plan_id

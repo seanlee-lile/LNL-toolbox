@@ -238,3 +238,27 @@ class _mentornet_MentorNetTest(unittest.TestCase):
                     output,
                 )
             self.assertTrue(binary_cross_entropy.called)
+
+class MentorTeacherPreparationRegressionTest(unittest.TestCase):
+    def test_teacher_is_prepared_once_and_reused_on_resume(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from lnl_toolbox.training.mentor_learning import ensure_mentor_artifact
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            features = root / "features.npz"
+            def write_artifact(config, path):
+                self.assertEqual(config["seed"], 23)
+                self.assertEqual(config["feature_data"], str(features))
+                path.touch()
+
+            with patch("lnl_toolbox.training.mentor_learning.prepare_trusted_mentor_features",
+                       return_value=features) as prepare, patch(
+                "lnl_toolbox.training.mentor_learning.train_mentor_artifact", side_effect=write_artifact
+            ) as train:
+                first = ensure_mentor_artifact({"seed": 23}, root, resuming=False)
+                self.assertEqual(first, ensure_mentor_artifact({"seed": 23}, root, resuming=True))
+                prepare.assert_called_once()
+                train.assert_called_once()

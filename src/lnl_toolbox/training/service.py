@@ -25,7 +25,7 @@ from lnl_toolbox.training.compatibility import (
     requirements_unavailable_result,
     resolve_compatibility,
 )
-from lnl_toolbox.training.runners import resolve_runner, runner_specs
+from lnl_toolbox.training.runners import can_prepare_mentor_teacher, resolve_runner, runner_specs
 from lnl_toolbox.training.prerequisites import (
     PrerequisiteRegistry,
     ReadinessLevel,
@@ -558,6 +558,26 @@ class ExperimentService:
                 encoding="utf-8",
             )
 
+    @staticmethod
+    def _check_resume_manifests(checkpoint_path: Path) -> None:
+        from lnl_toolbox.training.checkpoint import read_checkpoint
+
+        root = checkpoint_path.parent
+        payload = read_checkpoint(checkpoint_path, "cpu")
+        data_identity = payload.get("data")
+        if isinstance(data_identity, Mapping) and data_identity.get("data_fingerprint"):
+            manifest = root / "data_manifest.json"
+            if not manifest.is_file():
+                raise FileNotFoundError(f"Resume requires the data manifest: {manifest}")
+        noise = payload.get("noise")
+        noise_manifest = noise.get("manifest_path") if isinstance(noise, Mapping) else None
+        noise_manifest = noise_manifest or payload.get("noise_manifest_path")
+        if noise_manifest:
+            marker = Path(str(noise_manifest))
+            if not marker.is_absolute():
+                marker = root / marker
+            if not marker.is_file():
+                raise FileNotFoundError(f"Resume requires the noise manifest: {marker}")
     def run(
         self,
         config: Mapping[str, Any],
@@ -578,6 +598,8 @@ class ExperimentService:
         self.last_compatibility = None
         self._last_compatibility_config = None
         self.preflight(config, check_data=True)
+        if resume is not None:
+            self._check_resume_manifests(Path(resume).expanduser().resolve())
         candidate = runtime_experiment_config({"kind": "experiment", **dict(config)})
         if candidate.get("kind") != "experiment":
             raise ValueError("ExperimentService requires kind: experiment")
@@ -589,6 +611,23 @@ class ExperimentService:
             expected_root = Path(output_dir).expanduser().resolve()
         final_path = expected_root / "final_metrics.json" if expected_root else None
         before_final = final_path.read_bytes() if final_path and final_path.is_file() else None
+        provider = (candidate.get("pipeline") or {}).get("weight_provider") or {}
+        if (
+            isinstance(provider, Mapping)
+            and str(provider.get("name", "")).lower() == "mentornet"
+            and not provider.get("artifact_path")
+            and can_prepare_mentor_teacher(candidate)
+        ):
+            from uuid import uuid4
+            from lnl_toolbox.training.mentor_learning import ensure_mentor_artifact
+
+            if expected_root is None:
+                expected_root = (Path(candidate.get("output_root", "artifacts/runs")) / uuid4().hex).resolve()
+            output_dir = expected_root
+            expected_root.mkdir(parents=True, exist_ok=True)
+            teacher = ensure_mentor_artifact(candidate, expected_root, resuming=resume is not None)
+            candidate["pipeline"]["weight_provider"] = {**provider, "artifact_path": str(teacher)}
+            self._ensure_metadata(expected_root, candidate)
         returned = Path(runner.invoke(candidate, output_dir, resume))
         result = returned.resolve()
         if not result.is_dir():

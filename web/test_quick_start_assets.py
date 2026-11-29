@@ -13,6 +13,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class QuickStartAssetsTests(unittest.TestCase):
+    def test_reselecting_the_current_paper_preserves_the_draft(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js is unavailable")
+        script = r"""
+const assert = require('assert'), vm = require('vm'), fs = require('fs');
+const source = fs.readFileSync('web/assets/quick_start.js', 'utf8');
+const registration = source.split(/\r?\n/).find(line => line.includes('querySelectorAll(".qs-method-card").forEach'));
+let handler;
+const button = {dataset:{paper:'gce'},addEventListener(type, fn){ handler=fn; }};
+const state = {selectedPaperId:'gce', methods:[{paper_id:'gce',status:'ready'}], parameterDraft:{'optimizer.lr':0.137}};
+vm.runInNewContext(registration, {state,panel:{querySelectorAll(){return [button];}},
+    confirmConfigurationChange(){ throw Error('same paper must not need confirmation'); }});
+handler.call(button);
+assert.equal(state.parameterDraft['optimizer.lr'], 0.137);
+"""
+        subprocess.run([node, "-e", script], cwd=ROOT, check=True, capture_output=True, text=True)
+
+
     def test_old_noise_refresh_cannot_overwrite_a_new_dataset(self) -> None:
         node = shutil.which("node")
         if node is None:
@@ -62,6 +81,7 @@ const binding=source.split('\n').find(line=>line.includes('panel.querySelectorAl
     let click;
     const button={dataset:{paper:'l2rw'},addEventListener(event,handler){click=handler;}};
     const ctx={state,panel:{querySelectorAll(){return [button];}},render(){},
+      confirmConfigurationChange(){return true;},
       buildPlan(){calls.push(state.noiseSelection.seed);},
       request:async()=>({fields:[{path:'seed',value:1234}]})};
     vm.runInNewContext(binding,ctx);
@@ -150,9 +170,9 @@ let source=fs.readFileSync('web/assets/quick_start.js','utf8');
 source=source.replace('window.quickStartController =',
   'window.__probe={state,changeDatasetPath,advanceQuickStart,renderDataset,renderQuickStartCarousel,pickPath}; window.quickStartController =');
 source=source.replace('function render() {','function render() { return;');
-let mode='detected', calls=[];
+let mode='detected', calls=[], discard=false;
 const dataset={alias:'new-data',display_name:'new-data',path:'F:/new',train_size:3000,test_size:0,num_classes:10};
-const ctx={window:{setTimeout(){return 1;},clearTimeout(){}},document:{getElementById(){return null;}},
+const ctx={window:{setTimeout(){return 1;},clearTimeout(){},confirm(){return discard;}},document:{getElementById(){return null;}},
   fetch:async(url, options)=>{
     calls.push([url,options ? JSON.parse(options.body):null]);
     if(url.endsWith('/probe')) return {ok:mode!=='error',json:async()=>mode==='error'?{error:'无法读取目录'}:{status:mode,candidates:[{adapter:'cifar10'}]}};
@@ -166,6 +186,9 @@ const p=ctx.window.__probe,s=p.state;
 (async()=>{
   s.path='F:/old';s.dataset={alias:'old'};s.noise={};s.plan={};s.planSchema={};
   s.parameterDraft={'optimizer.lr':1};s.review={phase:'ready'};s.selectedPaperId='old-paper';
+  assert.strictEqual(p.changeDatasetPath('F:/new'), false);
+  assert.strictEqual(s.parameterDraft['optimizer.lr'], 1);
+  discard=true;
   p.changeDatasetPath('F:/new');
   assert.strictEqual(s.dataset,null);assert.strictEqual(s.plan,null);assert.strictEqual(s.review,null);
   assert.strictEqual(s.selectedPaperId,'');assert.strictEqual(Object.keys(s.parameterDraft).length,0);
@@ -483,7 +506,7 @@ const {state,registerPath,renderDataset} = context.window.__probe;
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_updating_noise_keeps_noise_step_and_selected_paper(self) -> None:
+    def test_updating_noise_requires_a_new_paper_selection(self) -> None:
         if not shutil.which("node"):
             self.skipTest("Node.js is unavailable")
         script = r"""
@@ -511,9 +534,8 @@ state.plan = {paper_id:'dividemix',plan_id:'old-plan',status:'needs_input'};
 state.currentStep = 1;
 updateNoise({target:{id:'qs-noise'}});
 setTimeout(() => {
-  if (state.selectedPaperId !== 'dividemix' || state.plan?.plan_id !== 'new-plan' ||
-      state.currentStep !== 1 || !calls.some(url => url.includes('/methods')) ||
-      !calls.some(url => url.includes('/plan'))) process.exitCode = 1;
+  if (state.selectedPaperId !== '' || state.plan !== null ||
+      state.currentStep !== 1 || calls.length !== 0 || state.noiseSelection.seed !== 1) process.exitCode = 1;
 }, 20);
 """
         result = subprocess.run(
@@ -1231,7 +1253,6 @@ for(const schema of JSON.parse(fs.readFileSync(0,'utf8'))){
         result = subprocess.run([node, '-e', script], cwd=ROOT, input=json.dumps(schemas),
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()

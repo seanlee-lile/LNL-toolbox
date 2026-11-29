@@ -530,3 +530,44 @@ class CWDAdamBeta1ScheduleTest(unittest.TestCase):
             rows = [json.loads(line) for line in (Path(directory) / 'metrics.jsonl').read_text().splitlines()]
             self.assertEqual([row['adam_beta1'] for row in rows], [.9, .1, .1])
             self.assertEqual([json.loads(line)['adam_beta1'] for line in output.getvalue().splitlines()], [.9, .1, .1])
+
+
+class CWDInternalTransitionRegressionTest(__import__("unittest").TestCase):
+    def test_noisy_validation_selects_own_matrix_and_reuses_cache(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from lnl_toolbox.data.contracts import InputSpec
+        from lnl_toolbox.algorithms.volminnet import VolMinNetAlgorithm
+        from lnl_toolbox.training.cwd_experiment import _estimate_cwd_transition
+        inputs = torch.randn(9,3,32,32, generator=torch.Generator().manual_seed(17))
+        observed = np.tile(np.arange(3),3)
+
+        def subset(indices, *, targets_by_index, **kwargs):
+            ids = torch.as_tensor(indices)
+            targets = torch.tensor([targets_by_index[int(i)] for i in indices])
+            np.testing.assert_array_equal(targets.numpy(), observed[indices])
+            return [{"input": inputs[ids], "target": targets, "index": ids}]
+
+        prepared = SimpleNamespace(num_classes=3, input_spec=InputSpec("image",(3,32,32),channels=3),
+            data_fingerprint="own-noisy-data", train_indices=np.arange(9), subset_loader=subset,
+            manifest=SimpleNamespace(mapping_hash="native", global_indices=np.arange(9),noisy_targets=observed))
+        stage = {"epochs":2,"validation_size":3,"selection":"noisy_validation_loss",
+            "require_valid_prior":True,"initial_raw_value":-2.,
+            "model":{"name":"tiny_cnn","width":4},"lambda_volume":.0001,
+            "optimizer":{o:{"name":"sgd","lr":.001} for o in ("classifier","transition")},
+            "scheduler":{o:{"name":"none"} for o in ("classifier","transition")}}
+        cfg={"seed":17,"cwd":{"transition_stage":stage}}
+        with tempfile.TemporaryDirectory() as directory:
+            out=Path(directory)/"run"
+            result=_estimate_cwd_transition(prepared,cfg,out,torch.device("cpu"))
+            saved=torch.load(out/"cwd_transition.pt",weights_only=False)
+            eligible=[r for r in saved["metrics"] if r["selection_eligible"]]
+            best=min(eligible,key=lambda r:r["noisy_validation_loss"])
+            self.assertEqual(saved["selected_epoch"],best["epoch"])
+            np.testing.assert_array_equal(result,saved["selected_matrix"])
+            with np.load(out/"cwd_transition_split.npz") as split:
+                self.assertFalse(set(split["train"]) & set(split["noisy_validation"]))
+                self.assertEqual(len(split["train"])+len(split["noisy_validation"]),9)
+            with patch.object(VolMinNetAlgorithm,"train_batch",side_effect=AssertionError("retrained")):
+                np.testing.assert_array_equal(result,_estimate_cwd_transition(prepared,cfg,out,torch.device("cpu")))

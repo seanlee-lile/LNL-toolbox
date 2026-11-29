@@ -288,6 +288,19 @@ def inspect_resume_run(
     else:
         errors.append(f"missing {checkpoint}.pt")
 
+    if isinstance(payload.get("data"), Mapping) and payload["data"].get("data_fingerprint"):
+        if not (root / "data_manifest.json").is_file():
+            errors.append("missing data_manifest.json")
+    noise = payload.get("noise")
+    noise_path = noise.get("manifest_path") if isinstance(noise, Mapping) else None
+    noise_path = noise_path or payload.get("noise_manifest_path")
+    if noise_path:
+        noise_file = Path(str(noise_path))
+        if not noise_file.is_absolute():
+            noise_file = root / noise_file
+        if not noise_file.is_file():
+            errors.append(f"missing noise manifest: {noise_file}")
+
     history, history_errors = load_metric_history(root)
     errors.extend(history_errors)
     latest = history[-1] if history else {}

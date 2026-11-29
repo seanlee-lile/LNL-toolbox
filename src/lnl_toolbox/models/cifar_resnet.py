@@ -201,6 +201,8 @@ class CifarResNet(nn.Module):
                  input_channels: int = 3,
                  variant: str = "standard") -> None:
         super().__init__()
+        if variant == "dss_specific":
+            variant = "dss_author"
         if variant not in {"standard", "dss_author"}:
             raise ValueError("ResNet variant must be standard or dss_author")
         if variant == "dss_author" and not preactivation:
@@ -362,6 +364,8 @@ def preact_resnet18(
     input_channels: int = 3,
     variant: str = "standard",
 ) -> CifarResNet:
+    if variant == "dss_specific":
+        variant = "dss_author"
     return CifarResNet(
         DSSAuthorPreActBlock if variant == "dss_author" else PreActBlock,
         num_classes,
@@ -443,7 +447,7 @@ class CifarResNetDepth(nn.Module):
             elif isinstance(module, nn.BatchNorm2d):
                 nn.init.ones_(module.weight)
                 nn.init.zeros_(module.bias)
-        if variant == "loss_correction":
+        if variant in {"loss_correction", "loss_correction_specific"}:
             nn.init.uniform_(self.classifier.weight, -0.05, 0.05)
             nn.init.zeros_(self.classifier.bias)
 

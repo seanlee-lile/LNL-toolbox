@@ -45,6 +45,10 @@ class QuickStartApiTests(unittest.TestCase):
         self.assertEqual(payload["kind"], "dataset")
         self.assertEqual(payload["dataset"]["alias"], "local")
 
+    def test_selection_rejects_a_seed_that_would_be_truncated(self):
+        with self.assertRaisesRegex(ValueError, "非负整数"):
+            quick_start_api._selection({"noise": {"key": "clean", "seed": 1.5}})
+
     def test_noise_shape(self) -> None:
         with patch.object(quick_start_api, "SERVICE", _FakeService()):
             self.assertEqual(quick_start_api.noise_options_payload("local")["alias"], "local")

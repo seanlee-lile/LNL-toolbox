@@ -1247,3 +1247,22 @@ class _update_policy_ParameterUpdatePolicyTest(unittest.TestCase):
         policy.update(request)
         self.assertAlmostEqual(float(model.weight.grad.norm()), 0.25, places=5)
         self.assertEqual(policy.state_dict(), {'max_grad_norm': 0.25})
+
+class ImageNetResNetRegressionTest(unittest.TestCase):
+    def test_requested_model_and_weight_reach_torchvision(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from torchvision import models
+        from lnl_toolbox.training.experiment import build_model
+
+        for name in ("resnet34", "resnet50"):
+            with self.subTest(model=name):
+                weight = object()
+                model = SimpleNamespace(fc=torch.nn.Linear(4, 1000))
+                with patch.object(models, name, return_value=model) as constructor, patch.object(
+                    models, "get_model_weights", return_value=SimpleNamespace(IMAGENET1K_V1=weight)
+                ):
+                    result = build_model({"name": name, "variant": "imagenet_standard",
+                                          "weights": "IMAGENET1K_V1"}, 10)
+                constructor.assert_called_once_with(weights=weight)
+                self.assertEqual(result.fc.out_features, 10)

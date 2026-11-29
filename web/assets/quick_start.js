@@ -63,6 +63,7 @@
     noiseSelection: { kind: "clean", key: "clean", rate: null, seed: 1 },
     nativeRateMode: "unknown",
     methods: [],
+    methodCheckSignature: "",
     selectedPaperId: "",
     pendingPaper: null,
     methodInputs: {},
@@ -85,11 +86,32 @@
   let context = null;
   let panel = null;
   let loadingTimer = null;
+  let activeRequests = 0;
   let renderedStep = null;
   let reviewToken = 0;
   let methodsToken = 0;
   let planToken = 0;
-  let noiseToken = 0;
+  let registeredLoaded = false;
+  let noiseInitialized = false;
+  const reads = new Map();
+  const plans = new Map();
+  const methods = new Map();
+  const registeredDatasets = new Map();
+  const datasetRevisions = new Map();
+
+  function reuse(map, key, load) {
+    if (map.has(key)) return map.get(key);
+    const pending = Promise.resolve(load()).catch(function (error) {
+      if (map.get(key) === pending) map.delete(key);
+      throw error;
+    });
+    map.set(key, pending);
+    return pending;
+  }
+
+  function readOnce(url, message) {
+    return reuse(reads, url, function () { return request(url, undefined, message); });
+  }
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (char) {
@@ -107,9 +129,16 @@
     async function refresh() {
       if (!node.isConnected) { if (timer) clearTimeout(timer); return; }
       try {
-        const response = await fetch("/api/external-resources?" + query);
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || "无法检查外部数据");
+        const url = "/api/external-resources?" + query;
+        const pending = reuse(reads, url, async function () {
+          const response = await fetch(url);
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "无法检查外部数据");
+          return data;
+        });
+        const payload = await pending.finally(function () {
+          if (reads.get(url) === pending) reads.delete(url);
+        });
         if (!node.isConnected) return;
         const items = payload.resources || [];
         const downloading = items.some(function (item) { return item.status === "downloading"; });
@@ -123,7 +152,12 @@
             (item.url && !compact ? '<a href="' + esc(item.url) + '" target="_blank" rel="noreferrer">自行下载</a>' : '') +
             (openPaper && !item.ready ? '<button type="button" class="secondary" data-external-paper>前往论文栏查看准备说明</button>' : '') + '</div></div>';
         }).join('') + '<button type="button" class="secondary" data-external-refresh>刷新状态</button></div>' : '';
-        node.querySelector("[data-external-refresh]")?.addEventListener("click", refresh);
+        const refreshStatus = function () {
+          if (!node.isConnected) return;
+          reads.delete(url);
+          return refresh();
+        };
+        node.querySelector("[data-external-refresh]")?.addEventListener("click", refreshStatus);
         node.querySelectorAll("[data-external-paper]").forEach(function (button) { button.onclick = openPaper; });
         node.querySelectorAll("[data-external-download]").forEach(function (button) {
           button.onclick = async function () {
@@ -134,7 +168,7 @@
               const body = await result.json();
               if (!result.ok) throw new Error(body.error || "下载失败");
               wasDownloading = true;
-              await refresh();
+              await refreshStatus();
             } catch (error) {
               if (!node.isConnected) return;
               button.disabled = false;
@@ -147,7 +181,7 @@
           };
         });
         if (timer) clearTimeout(timer);
-        if (downloading) timer = setTimeout(refresh, 1000);
+        if (downloading) timer = setTimeout(refreshStatus, 1000);
         if (completed && onDownloaded) onDownloaded();
       } catch (error) {
         if (!node.isConnected) return;
@@ -189,13 +223,16 @@
     render();
   }
   function request(url, options, message) {
+    activeRequests++;
     beginLoading(message);
     return fetch(url, options).then(function (response) {
       return response.json().then(function (payload) {
         if (!response.ok) throw new Error(payload.error || "Quick Start 请求失败");
         return payload;
       });
-    }).finally(endLoading);
+    }).finally(function () {
+      if (--activeRequests === 0) endLoading();
+    });
   }
   function post(url, body, message) {
     return request(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}, message);
@@ -211,8 +248,9 @@
     if (context && context.status) context.status(message, kind || "");
   }
   function loadRegistered() {
-    return request("/api/datasets", undefined, "正在读取数据集…").then(function (payload) {
+    return readOnce("/api/datasets", "正在读取数据集…").then(function (payload) {
       state.registered = (payload.datasets || []).filter(function (item) { return item.location; });
+      registeredLoaded = true;
     }).catch(function (error) { state.error = String(error.message || error); });
   }
   function pickPath() {
@@ -222,7 +260,8 @@
   }
   function changeDatasetPath(path, redraw = true) {
     path = String(path || "").trim();
-    if (path === state.path) return;
+    if (path === state.path) return true;
+    if (!confirmConfigurationChange()) return false;
     state.path = path;
     state.probe = null;
     state.dataset = null;
@@ -242,9 +281,22 @@
     state.parameterError = "";
     state.review = null;
     reviewToken++;
+    methodsToken++;
+    planToken++;
     state.error = "";
     state.currentStep = 0;
     if (redraw) render();
+    return true;
+  }
+  function confirmConfigurationChange() {
+    const changed = Object.keys(state.methodInputs || {}).length > 0
+      || state.parameterDraft._repartitionValidation === true
+      || (!state.planSchema?.fields?.length && Object.keys(state.parameterDraft).length > 0)
+      || parameterPatches(true).some(function (patch) {
+      const field = state.planSchema?.fields?.find(function (item) { return item.path === patch.path; });
+      return Object.prototype.hasOwnProperty.call(state.parameterDraft, patch.path) && JSON.stringify(patch.value) !== JSON.stringify(field?.value);
+    });
+    return !changed || window.confirm("切换数据集或论文会重新加载对应 YAML，并丢弃当前未保存的参数修改。是否继续？");
   }
   function renderProbe() {
     if (!state.probe) return "";
@@ -274,17 +326,23 @@
         (state.nativeRateMode === "unknown" ? '<p class="helper">不知道时不填写推测数字；需要噪声率的方法会继续提示补充输入。</p>' : '<div class="qs-noise-inputs"><label>原始噪声率（0 到 1）<input id="qs-native-rate-value" type="number" min="0" max="1" step="0.001" placeholder="例如 0.2"></label><label>数值依据<input id="qs-native-rate-source" placeholder="例如官方标注说明或本地测量"></label></div><button type="button" id="qs-save-native-rate" class="secondary">保存为数据集事实</button><p class="helper">这里填写的是已有标签的实际或估计错误比例，不会重新生成标签，也不是论文方法的噪声率先验。</p>') : '<p>原始噪声率：' + esc(rate.value) + (rate.status === "estimated" ? '（估计值）' : '（已知值）') + (rate.provenance ? '；依据：' + esc(rate.provenance) : '') + '</p>') + '</div>' : "";
     const addNoise = state.noiseSelection.kind === "synthetic";
     const syntheticOptions = (state.noise.options || []).filter(function (item) { return item.key !== "clean"; });
-    const selected = syntheticOptions.find(function (item) { return item.key === state.noiseSelection.key; }) || syntheticOptions[0];
+    const selected = syntheticOptions.find(function (item) { return item.key === state.noiseSelection.key; });
     const clean = '<div class="qs-feedback qs-success"><strong>训练标签已确认干净</strong><p>可直接使用原始标签，也可以为噪声学习实验主动生成标签噪声；这不会修改磁盘上的原始数据集。</p></div>' +
       '<label class="qs-noise-choice"><input id="qs-add-noise" type="checkbox"' + (addNoise ? ' checked' : '') + '>是否添加人工标签噪声？</label>' +
-      (addNoise ? '<label>加噪类型<select id="qs-noise">' + syntheticOptions.map(function (item) { return '<option value="' + esc(item.key) + '"' + (item.key === selected?.key ? ' selected' : '') + '>' + esc(item.label) + '</option>'; }).join("") + '</select></label>' +
+      (addNoise ? '<label>加噪类型<select id="qs-noise"><option value=""' + (!selected ? ' selected' : '') + '>请选择噪声类型</option>' + syntheticOptions.map(function (item) { return '<option value="' + esc(item.key) + '"' + (item.key === selected?.key ? ' selected' : '') + '>' + esc(item.label) + '</option>'; }).join("") + '</select></label>' +
         (selected?.description ? '<p class="helper">' + esc(selected.description) + '</p>' : '') +
         (selected?.key === "binary_asymmetric_rcn" ? '<div class="qs-noise-inputs"><label>正类翻转率<input id="qs-rho-positive" type="number" min="0" max="1" step="0.01" value="' + esc(state.noiseSelection.rho_positive ?? 0.2) + '"></label><label>负类翻转率<input id="qs-rho-negative" type="number" min="0" max="1" step="0.01" value="' + esc(state.noiseSelection.rho_negative ?? 0.1) + '"></label></div><p class="helper">分别表示真实正类被标成负类、真实负类被标成正类的概率；两者之和必须小于 1。</p>' :
-        selected?.requires_rate ? '<label>人工噪声率<input id="qs-rate" type="number" min="0" max="1" step="0.01" value="' + esc(state.noiseSelection.rate == null ? "0.2" : state.noiseSelection.rate) + '"></label><p class="helper">这是加噪设置中的比例；实际错误比例由所选生成规则决定。</p>' : '') +
-        (selected?.key === "class_conditional" ? '<label>类别转移矩阵<textarea id="qs-transition-matrix" rows="8" style="width:100%">' + esc(JSON.stringify(state.noiseSelection.transition_matrix || Array.from({length:state.dataset.num_classes}, function (_, row) { return Array.from({length:state.dataset.num_classes}, function (_, col) { return Number(row === col); }); }))) + '</textarea></label><p class="helper">填写 JSON 二维数组。第 i 行第 j 列是原类别 i 被标为类别 j 的概率；每行之和必须为 1。</p>' : '') +
-        (selected?.key === "external_torch" ? '<label>外部标签文件路径<input id="qs-noise-path" value="' + esc(state.noiseSelection.path || "") + '" placeholder="例如 data/cal/IDN_0.2_C10.pt"></label><p class="helper">文件包含 clean_label_train 和 noise_label_train，顺序须与当前训练池一致；子集需要使用对齐后的标签文件。</p>' : '') : '<p class="helper">不加噪：按登记的干净标签直接训练；不需要噪声率。</p>');
+        selected?.requires_rate ? '<label>' + (selected.key === "official_uniform_flip" ? '标签替换比例' : '人工噪声率') + '<input id="qs-rate" type="number" min="0" max="1" step="0.01" value="' + esc(state.noiseSelection.rate == null ? "0.2" : state.noiseSelection.rate) + '"></label><p class="helper">' + (selected.key === "official_uniform_flip" ? '替换后可能与原标签相同，因此实际错误比例可能更低。' : selected.key === "pdl" ? '控制生成实例依赖噪声的目标比例。' : '控制标签翻转比例。') + '</p>' : '') +
+        (selected?.key === "pairflip" ? '<p class="helper">当前翻转方向固定为：' + Array.from({length:state.dataset.num_classes}, function (_, i) { return i + ' → ' + ((i + 1) % state.dataset.num_classes); }).join('，') + '。当前不能在这里修改方向。</p>' : '') +
+        (selected?.key === "symmetric" ? '<p class="helper">翻转后，在其余类别中均匀选择目标。</p>' : '') +
+        (selected?.key === "pdl" ? '<p class="helper">以输入的噪声率为截断正态分布的位置参数，标准差固定为 0.1；结合样本输入和随机权重生成翻转概率。</p>' : '') +
+        (selected?.key === "class_conditional" ? '<label>类别转移矩阵<textarea id="qs-transition-matrix" rows="8" style="width:100%">' + esc(JSON.stringify(state.noiseSelection.transition_matrix || Array.from({length:state.dataset.num_classes}, function (_, row) { return Array.from({length:state.dataset.num_classes}, function (_, col) { return Number(row === col); }); }))) + '</textarea></label><p class="helper">填写 JSON 二维数组。第 i 行第 j 列是原类别 i 被标为类别 j 的概率；每行之和必须为 1。默认单位矩阵不会翻转任何标签。</p>' : '') +
+        (selected?.key === "external_torch" ? '<label>外部标签文件路径<span class="path-control"><input id="qs-noise-path" value="' + esc(state.noiseSelection.path || "") + '" placeholder="例如 data/cal/IDN_0.2_C10.pt"><button type="button" id="qs-noise-pick" aria-label="浏览外部标签文件">浏览</button></span></label>' + (!state.noiseSelection.path ? '<p class="qs-feedback qs-warning">请选择外部标签文件后继续。</p>' : '') + '<p class="helper">文件包含 clean_label_train 和 noise_label_train，顺序须与当前训练池一致；子集需要使用对齐后的标签文件。</p>' : '') : '<p class="helper">不加噪：按登记的干净标签直接训练；不需要噪声率。</p>');
     const unknownMessage = '<div class="qs-feedback qs-warning"><strong>训练标签的干净性尚不能确认</strong><p>现有数据资料不足以判断其是否含噪，不能默认它是干净数据并提供人工加噪。可先在“数据集”中补充有依据的标签事实；也可以只按当前观测标签继续检查方法。</p><button type="button" id="qs-open-dataset-facts" class="secondary">查看数据集事实</button> <button type="button" id="qs-confirm-labels" class="secondary">按当前标签继续</button></div>';
-    return '<section id="qs-noise-step" class="qs-step"><h3>2. 标签噪声</h3>' + (native ? noisy : unknown || state.noise.dataset_state === "unknown" ? unknownMessage : clean) +
+    const mismatch = noiseDatasetMismatch();
+    const warning = mismatch ? '<div class="qs-feedback qs-warning">' + esc(mismatch) +
+      ' <button type="button" id="qs-use-dataset-noise" class="secondary">使用当前数据集的标签设置</button></div>' : "";
+    return '<section id="qs-noise-step" class="qs-step"><h3>2. 标签噪声</h3>' + warning + (native ? noisy : unknown || state.noise.dataset_state === "unknown" ? unknownMessage : clean) +
       '<label>实验随机种子<input id="qs-seed" type="number" min="0" step="1" value="' + esc(state.noiseSelection.seed == null ? "1" : state.noiseSelection.seed) + '"></label><p class="helper">同一个种子用于本次实验的数据划分、人工加噪（若启用）和其他随机步骤。</p></section>';
   }
   function methodCard(item) {
@@ -366,7 +424,9 @@
     const details = unresolved.length ? [] : (plan.details || []);
     const problem = plan.status === "ready" || unresolved.length ? "" : '<div class="qs-feedback qs-warning"><strong>运行前还需处理</strong><p>' + esc(plan.summary) + '</p>' + details.map(function (detail) { return '<p>' + esc(detail) + '</p>'; }).join("") + '</div>';
     const transitionNote = plan.status === "ready" && state.selectedPaperId === "loss-correction" && ["symmetric", "pairflip", "binary_asymmetric_rcn"].includes(state.noiseSelection.key) ? '<p class="qs-feedback">原论文配置的转移矩阵不适用于当前噪声；已按第 2 步的类型、比例和当前类别数生成对应矩阵，原 Recipe 未改动。</p>' : "";
-    return '<section class="qs-step"><h3>4. 运行计划</h3>' + problem + noisePrompt + externalPrompt + inputs + manualNote + transitionNote + renderPlanParameters() + '</section>';
+    const labelSummary = plan.status === "ready" ? details.filter(detail => detail.startsWith("外部标签："))
+      .map(detail => '<p class="qs-feedback">' + esc(detail) + '</p>').join("") : "";
+    return '<section class="qs-step"><h3>4. 运行计划</h3>' + problem + noisePrompt + externalPrompt + inputs + manualNote + transitionNote + labelSummary + renderPlanParameters() + '</section>';
   }
 
   function reviewSignature() {
@@ -459,15 +519,77 @@
       gce2018: "从每张图片的各像素位置减去训练集在对应位置的平均值；不除以标准差。"
     })[value] || "使用当前配置指定的输入预处理方案。";
   }
-  function renderParameterField(field, segmentable) {
+  function modelChoices(field) {
+    if (!/(?:^|\.)(?:model|models\.\d+)\.(variant|weights)$/.test(field.path)) return field.choices;
+    const prefix = field.path.replace(/\.(variant|weights)$/, "");
+    const fields = state.planSchema?.fields || [];
+    const current = function (path, fallback) {
+      const item = fields.find(function (candidate) { return candidate.path === path; });
+      return item ? String(parameterValue(item)).toLowerCase() : String(fallback).toLowerCase();
+    };
+    const name = current(prefix + ".name", field.model_name);
+    if (!name || name === "undefined" || name === "null") return field.choices;
+    const variant = current(prefix + ".variant", field.model_variant || "standard");
+    const cwd = state.selectedPaperId === "cwd" && prefix === "model";
+    let values = ["standard"];
+    if (field.path.endsWith(".variant")) {
+      if (name === "preact_resnet18") values.push("dss_author", "dss_specific");
+      else if (["resnet32", "resnet44"].includes(name)) values.push("loss_correction", "loss_correction_specific");
+      else if (["resnet18", "resnet34", "resnet50", "resnet101"].includes(name) && !cwd) values.push("imagenet_standard");
+      else if (name === "torchvision_resnet34") values = ["imagenet_standard"];
+    } else {
+      values = ["none"];
+      if (name === "torchvision_resnet34") values = ["IMAGENET1K_V1"];
+      else if (variant === "imagenet_standard" && ["resnet18", "resnet34", "resnet50", "resnet101"].includes(name) && !cwd) {
+        values.push("imagenet1k_v1");
+        if (["resnet50", "resnet101"].includes(name)) values.push("imagenet1k_v2");
+      }
+    }
+    return values.map(function (value) { return (field.choices || []).find(function (item) { return item.value === value; }) || {value:value, label:value}; });
+  }
+  function parameterOptions(choices, value) {
+    const current = String(value ?? "");
+    const options = choices.some(option => option.value === current)
+      ? choices : [{value:current, label:"当前配置含未支持选项", unsupported:true}, ...choices];
+    return window.parameterChoiceHelp.options(options, current);
+  }
+  function singleModelChoice(choices, value) {
+    return choices?.length === 1 && choices[0].value === String(value ?? "") ? choices[0] : null;
+  }
+  function updateModelOptions(editor, path) {
+    if (!/(?:^|\.)(?:model|models\.\d+)\.(name|variant)$/.test(path)) return;
+    const prefix = path.slice(0, path.lastIndexOf("."));
+    for (const input of editor.querySelectorAll("select[data-qs-param]")) {
+      const dependent = input.dataset.qsParam;
+      if (dependent !== prefix + ".weights" && !(path.endsWith(".name") && dependent === prefix + ".variant")) continue;
+      const field = state.planSchema.fields.find(item => item.path === dependent);
+      const choices = field && modelChoices(field);
+      if (!choices) continue;
+      let value = parameterValue(field);
+      if (field.editable && choices.length && !choices.some(choice => choice.value === String(value ?? ""))) {
+        value = choices[0].value;
+        state.parameterDraft[dependent] = value;
+      }
+      input.innerHTML = parameterOptions(choices, value);
+      const fixed = input.parentElement.querySelector("[data-qs-model-fixed]");
+      if (fixed) {
+        const onlyChoice = singleModelChoice(choices, value);
+        input.hidden = Boolean(onlyChoice);
+        fixed.hidden = !onlyChoice;
+        fixed.textContent = onlyChoice?.label || "";
+      }
+      window.parameterChoiceHelp.update(input);
+    }
+  }
+  function renderParameterField(field, segmentable, modelLabel = "") {
     segmentable = Boolean(segmentable && field.editable && field.display_group !== "restricted");
     const value = parameterValue(field);
     const currentTrainCount = Number(state.dataset?.training_pool_size ?? state.dataset?.train_size);
     const split = field.split_reference && Number.isInteger(currentTrainCount) && currentTrainCount > 0;
     const selectedDataset = field.path === "data.name";
     const readonly = !field.editable || selectedDataset;
-    const label = selectedDataset ? "当前数据集" : trainingStageName(field.path) ? trainingBudgetLabel(field) : field.label || field.presentation_label || field.path;
-    const choices = selectedDataset ? null : field.choices;
+    const label = modelLabel || (selectedDataset ? "当前数据集" : trainingStageName(field.path) ? trainingBudgetLabel(field) : field.label || field.presentation_label || field.path);
+    const choices = selectedDataset ? null : modelChoices(field);
     let control;
     if (field.kind === "boolean") {
       control = '<input type="checkbox" data-qs-param="' + esc(field.path) + '"' + (value ? ' checked' : '') + (readonly ? ' disabled' : '') + '>';
@@ -479,7 +601,9 @@
       const current = String(value ?? "");
       const options = choices.some(function (option) { return option.value === current; })
         ? choices : [{value:current, label:"当前配置含未支持选项", unsupported:true}, ...choices];
-      control = '<select data-qs-param="' + esc(field.path) + '"' + (readonly ? ' disabled' : '') + '>' + window.parameterChoiceHelp.options(options, current) + '</select>';
+      const onlyChoice = modelLabel && singleModelChoice(choices, current);
+      control = '<select data-qs-param="' + esc(field.path) + '"' + (readonly ? ' disabled' : '') + (onlyChoice ? ' hidden' : '') + '>' + window.parameterChoiceHelp.options(options, current) + '</select>'
+        + (modelLabel ? '<span data-qs-model-fixed' + (onlyChoice ? '' : ' hidden') + '>' + esc(onlyChoice?.label || '') + '</span>' : '');
     } else {
       const shown = selectedDataset ? state.dataset.alias : value == null ? "" : value;
       control = '<input type="' + (field.kind === "number" ? "number" : "text") + '" value="' + esc(shown) + '" data-qs-param="' + esc(field.path) + '"' + (split ? ' min="0" max="' + esc(currentTrainCount - 1) + '" step="1"' : '') + (readonly ? ' disabled' : '') + '>';
@@ -496,6 +620,49 @@
     }
     const wrapper = field.rows ? "div" : "label";
     return '<' + wrapper + ' class="qs-parameter-field"><span>' + esc(label) + '</span>' + control + note + '</' + wrapper + '>';
+  }
+
+  function groupParameterCards(sections) {
+    const models = new Map();
+    const monitors = new Map(sections.flat().filter(function (field) {
+      return field.path.endsWith(".early_stopping_monitor");
+    }).map(function (field) { return [field.path.slice(0, -"_monitor".length), field]; }));
+    const switches = new Set(sections.flat().map(function (field) { return field.path; }));
+    return sections.map(function (fields) {
+      return fields.flatMap(function (field) {
+        const monitor = monitors.get(field.path);
+        if (monitor) return [{earlyStopping:field, monitor}];
+        if (field.path.endsWith(".early_stopping_monitor") && switches.has(field.path.slice(0, -"_monitor".length))) return [];
+        const match = /^((?:.+\.)?(?:model|models\.\d+))\.(name|variant|weights)$/.exec(field.path);
+        if (!match) return [{field}];
+        const prefix = match[1];
+        if (models.has(prefix)) {
+          models.get(prefix).fields[match[2]] = field;
+          return [];
+        }
+        const model = {prefix, fields:{[match[2]]:field}};
+        models.set(prefix, model);
+        return [model];
+      });
+    });
+  }
+
+  function renderParameterCard(card, segmentablePaths) {
+    if (card.earlyStopping) {
+      const owner = card.earlyStopping;
+      return '<fieldset class="qs-model-card"><legend>早停</legend>' +
+        renderParameterField(owner, false) + '<div data-qs-early-monitor="' + esc(owner.path) + '"' +
+        (parameterValue(owner) ? '' : ' hidden') + '>' + renderParameterField(card.monitor, false) + '</div></fieldset>';
+    }
+    if (card.field) return renderParameterField(card.field, segmentablePaths.has(card.field.path));
+    const parent = card.prefix.replace(/\.?model$/, "");
+    const stage = trainingStageName(parent + ".epochs");
+    const title = stage || ({ "dld.feature_extractor":"特征提取器" })[parent] || (parent ? card.prefix : "模型");
+    const labels = {name:"模型架构", variant:"结构版本", weights:"初始权重"};
+    const controls = Object.keys(labels).map(function (key) {
+      return card.fields[key] ? renderParameterField(card.fields[key], false, labels[key]) : "";
+    }).join("");
+    return '<fieldset class="qs-model-card" data-qs-model="' + esc(card.prefix) + '"><legend>' + esc(title) + '</legend>' + controls + '</fieldset>';
   }
 
   function splitAllocationText() {
@@ -519,7 +686,7 @@
     const groups = [];
     fields.filter(function (field) { return field.editable && field.path.endsWith(".name") && (field.path === "scheduler.name" || field.path.includes(".scheduler.")); }).forEach(function (nameField) {
       const prefix = nameField.path.slice(0, -5);
-      groups.push({prefix:prefix, fields:fields.filter(function (field) { return field.editable && field.path.startsWith(prefix + "."); })});
+      groups.push({prefix:prefix, fields:fields.filter(function (field) { return field.visible !== false && field.path.startsWith(prefix + "."); })});
     });
     return groups;
   }
@@ -579,6 +746,10 @@
       allFields.find(function (field) { return field.path.startsWith(before + "optimizer.") && field.path.endsWith("_lr"); });
   }
   function scheduleBudgetField(group, fields) {
+    if (state.planSchema?.method === "dividemix" && group.prefix === "scheduler") {
+      const epochs = path => Number(scheduleValue(fields.find(field => field.path === path))) || 0;
+      return {path:"schedule_total_epochs", value:epochs("dividemix.warmup.epochs") + epochs("dividemix.training.epochs")};
+    }
     const stage = group.prefix === "scheduler" ? "" : group.prefix.split(".scheduler")[0] + ".";
     if (group.fields.some(function (field) { return field.path === group.prefix + ".step_milestones"; })) {
       const steps = fields.find(function (field) { return field.path === "trainer.max_steps"; });
@@ -605,6 +776,7 @@
     const milestones = find("step_milestones") || find("milestones");
     const explicitField = find("lr_values");
     if (!nameField) return;
+    if (!enabled && nameField.choices?.length && !nameField.choices.some(option => option.value === "none")) return;
     if (!enabled) {
       state.scheduleStash[prefix] = {
         name: String(scheduleValue(nameField) || "none"),
@@ -622,19 +794,48 @@
       state.parameterDraft[nameField.path] = saved?.name ?? "none";
     } else {
       state.parameterDraft[nameField.path] = saved?.name && saved.name !== "none" ? saved.name :
-        nameField.value !== "none" ? nameField.value : milestones ? "multistep" : "cosine";
+        nameField.value !== "none" ? nameField.value : nameField.choices?.find(option => option.value !== "none")?.value;
     }
     if (explicitField && saved?.rates != null) state.parameterDraft[explicitField.path] = JSON.stringify(saved.rates);
+    if (enabled) setScheduleMode(prefix, state.parameterDraft[nameField.path]);
+  }
+  function scheduleModeFields(name, stepBased = false, fields = []) {
+    if (stepBased) return ["step_milestones", "gamma", "lr_values"];
+    const active = ({none:[], multistep:["milestones", "gamma", "lr_values"], cosine:["t_max", "eta_min"],
+      linear_after:["start_epoch", "end_epoch", "decay_start"],
+      linear_decay:["start_epoch", "end_epoch", "initial_lr", "final_lr", "beta1_before", "beta1_after"],
+      step:["step_size", "gamma"]})[name] || [];
+    // Existing Adam beta phases are independent of the LR curve in these runners.
+    return name !== "none" && fields.some(field => field.path.endsWith(".beta1_before"))
+      ? [...new Set([...active, "start_epoch", "beta1_before", "beta1_after"])] : active;
+  }
+  function setScheduleMode(prefix, name) {
+    const fields = (state.planSchema?.fields || []).filter(field => field.path.startsWith(prefix + "."));
+    const nameField = fields.find(field => field.path === prefix + ".name");
+    if (!nameField || (nameField.choices?.length && !nameField.choices.some(choice => choice.value === name))) return;
+    const active = new Set(scheduleModeFields(name, fields.some(field => field.path.endsWith(".step_milestones")), fields));
+    state.parameterDraft[nameField.path] = name;
+    for (const field of fields) {
+      const suffix = field.path.slice(prefix.length + 1);
+      if (active.has(suffix)) {
+        if (field.virtual && !Object.prototype.hasOwnProperty.call(state.parameterDraft, field.path)) {
+          state.parameterDraft[field.path] = field.kind === "list" && field.value != null ? JSON.stringify(field.value) : field.value;
+        }
+      }
+    }
   }
   function renderContinuousSchedule(group, allFields, name, baseField, budget) {
     if (!baseField || !["linear_after", "linear_decay", "cosine"].includes(name)) return null;
     const lookup = new Map(group.fields.map(field => [field.path, field]));
     const field = suffix => lookup.get(group.prefix + "." + suffix);
     const linear = name !== "cosine";
+    const warmup = !linear && state.planSchema?.method === "fine"
+      ? Number(scheduleValue(allFields.find(item => item.path === "fine.warmup_epochs"))) || 0 : 0;
     const startField = linear ? field("start_epoch") || field("decay_start") : null;
-    const endField = linear ? field("end_epoch") : field("t_max");
-    const start = startField ? Number(scheduleValue(startField)) : 0;
-    const end = endField ? Number(scheduleValue(endField)) : budget;
+    const endField = !linear && state.planSchema?.method === "fine"
+      ? {...field("t_max"), value:Math.max(1, budget - warmup)} : linear ? field("end_epoch") : field("t_max");
+    const start = startField ? Number(scheduleValue(startField)) : warmup;
+    const end = endField ? Number(scheduleValue(endField)) + warmup : budget;
     const finalField = linear ? field("final_lr") : field("eta_min");
     const before = linear ? field("beta1_before") : null;
     const after = linear ? field("beta1_after") : null;
@@ -643,15 +844,16 @@
       if (!f) return '<span>' + esc(fallback) + '</span>';
       return '<input aria-label="' + esc(label) + '" type="number" min="0" step="' + (f.number_type === "integer" ? '1' : 'any') + '" data-qs-param="' + esc(f.path) + '" value="' + esc(scheduleValue(f)) + '"' + (f.editable ? '' : ' disabled') + '>';
     }
-    const points = linear ? [start, end] : [end];
+    const points = linear || warmup ? [start, end] : [end];
     const ticks = points.map(point => '<span class="qs-schedule-tick" style="left:' + Math.max(0, Math.min(100, 100 * point / budget)) + '%" title="第 ' + esc(point) + ' 轮"></span>').join("");
     const headers = linear ? '<th scope="col">恒定阶段：0—' + esc(start) + ' 轮<label>开始下降（轮）' + editor(startField, '开始下降轮次', start) + '</label></th><th scope="col">线性下降：' + esc(start) + '—' + esc(end) + ' 轮<label>下降结束（轮）' + editor(endField, '下降结束轮次', end) + '</label></th>' :
-      '<th scope="col">余弦下降：0—' + esc(end) + ' 轮<label>下降周期（轮）' + editor(endField, '余弦下降周期', end) + '</label></th>';
+      '<th scope="col">余弦下降：' + esc(start) + '—' + esc(end) + ' 轮<label>下降周期（轮）' + editor(endField, '余弦下降周期', end) + '</label></th>';
     const rate = linear ? '<td>' + editor(baseField, '起始学习率') + '</td><td>从起始值连续下降至 ' + editor(finalField, '终点学习率', 0) + '</td>' :
       '<td><label>起点' + editor(baseField, '起始学习率') + '</label><label>终点' + editor(finalField, '终点学习率', 0) + '</label></td>';
     const beta = before || after ? '<tr><th scope="row">Adam β₁</th><td>' + editor(before, '下降前 Adam beta1') + '</td><td>' + editor(after, '下降后 Adam beta1') + '</td></tr>' : '';
     return {handled:handled, html:'<div class="qs-schedule-track"><span>0</span><div class="qs-schedule-bar">' + ticks + '</div><span>' + esc(budget) + '</span></div><div class="qs-segment-table-wrap"><table class="qs-segment-table" data-qs-continuous="' + esc(name) + '"><thead><tr><th scope="col">参数 / 阶段</th>' + headers + '</tr></thead><tbody><tr><th scope="row">学习率</th>' + rate + '</tr>' + beta + '</tbody></table></div><p class="helper">' +
       (linear ? '边界控制开始和结束轮次；下降区间内学习率连续线性变化。' : '学习率在整个下降周期内按余弦曲线连续变化。') +
+      (!linear && end < budget ? ' 到达最低点后若继续训练，学习率会回升。' : '') +
       (before || after ? ' Adam β₁ 在开始下降时切换。' : '') + '</p>'};
   }
   function renderScheduleControl(group, allFields, compact = false) {
@@ -679,14 +881,8 @@
     const budgetSummary = budgetField ? '<p class="helper" data-qs-budget="' + esc(budgetField.path) + '">' + esc(trainingBudgetLabel(budgetField)) + '：' + esc(scheduleValue(budgetField)) + '</p>' : '';
     const modeLabel = !enabled ? "固定学习率" : name === "multistep" ? "按节点变化" : name === "cosine" ? "余弦下降" : ["linear_after", "linear_decay"].includes(name) ? "线性下降" : "学习率变化";
     const budgetStatus = budgetField ? " / " + scheduleValue(budgetField) + (budgetField.path.endsWith("max_steps") ? " 步" : " 轮") : "";
-    const available = [];
-    if (lookup.has(prefix + ".milestones")) available.push("multistep");
-    if (lookup.has(prefix + ".t_max") || name === "cosine" || available.length === 0) available.push("cosine");
-    if (lookup.has(prefix + ".start_epoch") && name !== "linear_decay") available.push("linear_after");
-    if (name === "linear_decay") available.push("linear_decay");
-    if (name !== "none" && !available.includes(name)) available.push(name);
-    const allowedModes = nameField.choices ? available.filter(function (item) { return nameField.choices.some(function (option) { return option.value === item; }); }) : available;
-    const mode = stepBased ? '<p class="helper">按累计更新步数在指定节点切换学习率。</p>' : '<label class="qs-schedule-mode">变化方式<select data-qs-param="' + esc(nameField.path) + '">' + allowedModes.map(function (item) { return '<option value="' + esc(item) + '"' + (item === name ? ' selected' : '') + '>' + esc(({none:"不变化",multistep:explicitField ? "按节点设置学习率" : "到节点后按倍率调整",cosine:"平滑下降",linear_after:"指定轮次后线性下降",linear_decay:"线性下降",step:"固定间隔衰减"})[item] || "当前变化方式") + '</option>'; }).join("") + '</select></label>';
+    const allowedModes = (nameField.choices || [{value:name}]).map(option => option.value).filter(value => value !== "none");
+    const mode = stepBased ? '<p class="helper">按累计更新步数在指定节点切换学习率。</p>' : '<label class="qs-schedule-mode">变化方式<select data-qs-param="' + esc(nameField.path) + '">' + allowedModes.map(function (item) { return '<option value="' + esc(item) + '"' + (item === name ? ' selected' : '') + '>' + esc(({multistep:explicitField ? "按节点设置学习率" : "到节点后按倍率调整",cosine:"余弦下降",linear_after:"指定轮次后线性下降",linear_decay:"线性下降",step:"固定间隔衰减"})[item] || item) + '</option>'; }).join("") + '</select></label>';
     const showNodes = stepBased || name === "multistep";
     const ticks = (showNodes ? milestones : []).map(function (point, index) {
       const position = Math.max(0, Math.min(100, 100 * point / budget));
@@ -703,15 +899,20 @@
       return '<td><input aria-label="节点 ' + (column.index + 1) + ' 后学习率" type="number" min="0" step="any" data-qs-schedule-rate="' + esc(prefix) + '" data-index="' + column.index + '" value="' + esc(column.rate) + '"></td>';
     }).join("") : '<td colspan="' + (columns.length + 1) + '" class="qs-segment-placeholder">学习率仍在下方编辑；勾选后移入此表，按阶段查看和调整。</td>') + '</tr></tbody></table></div><p class="helper">' + (segmented ? explicitField ? '表中是各段实际学习率；默认值来自当前论文配置，每一格都可以独立修改。' : '本方法的节点共用一个衰减倍率，修改一格会联动其他节点。' : '这里只切换学习率的编辑位置；若要关闭分段，请取消上方“启用分段学习率”。') + '</p>' : '';
     const continuous = renderContinuousSchedule(group, allFields, name, baseField, budget);
-    const otherFields = group.fields.filter(function (field) { return ![nameField.path, milestoneField?.path, gammaField?.path, explicitField?.path].includes(field.path) && !continuous?.handled.has(field.path); });
-    const toggle = '<label class="qs-schedule-switch"><input type="checkbox" data-qs-schedule-toggle="' + esc(prefix) + '"' + (enabled ? ' checked' : '') + '>动态学习率</label>';
+    const activeFields = new Set(scheduleModeFields(name, stepBased, group.fields));
+    const otherFields = group.fields.filter(function (field) { return activeFields.has(field.path.slice(prefix.length + 1)) && ![nameField.path, milestoneField?.path, explicitField?.path].includes(field.path) && !(showNodes && field.path === gammaField?.path) && !continuous?.handled.has(field.path); });
+    const canDisable = nameField.choices?.some(option => option.value === "none");
+    const toggle = '<label class="qs-schedule-switch"><input type="checkbox" data-qs-schedule-toggle="' + esc(prefix) + '"' + (enabled ? ' checked' : '') + (canDisable ? '' : ' disabled') + '>动态学习率</label>';
     return (compact ? '<div class="qs-schedule qs-schedule-compact" data-schedule="' + esc(prefix) + '"><div class="qs-schedule-compact-head"><button type="button" class="qs-schedule-expand" data-qs-schedule-expand="' + esc(prefix) + '" aria-expanded="' + Boolean(state.expandedSchedules[prefix]) + '"><span class="qs-schedule-arrow" aria-hidden="true">' + (state.expandedSchedules[prefix] ? '▾' : '▸') + '</span><strong>' + esc(shortTitle) + ' 学习率</strong><span class="qs-schedule-status">' + esc(modeLabel + budgetStatus) + '</span></button>' + toggle + '</div><div class="qs-schedule-body"' + (state.expandedSchedules[prefix] ? '' : ' hidden') + '>' : '<section class="qs-schedule" data-schedule="' + esc(prefix) + '"><div class="qs-schedule-head"><strong>' + esc(title) + '</strong>' + toggle + '</div>') +
-      budgetSummary + (enabled ? mode +
+      budgetSummary + (!canDisable ? '<p class="helper">此阶段的学习率变化方式由训练端固定，不能在这里切换。</p>' : '') + (enabled ? mode +
         (continuous ? continuous.html : (!showNodes && baseField?.editable ? '<div class="qs-parameter-grid">' + renderParameterField(baseField, false) + '</div>' : '')) +
         (showNodes ? '<div class="qs-schedule-track"><span>0</span><div class="qs-schedule-bar">' + ticks + '</div><span>' + esc(budget) + '</span></div>' : '') +
         (showNodes && milestoneField ? segmentTable + '<button type="button" class="secondary" data-qs-schedule-add="' + esc(prefix) + '">添加节点</button>' : continuous ? '' : '<p class="helper">当前方式不使用额外节点。</p>') +
-        (gammaField && !explicitField ? '<p class="helper">当前默认倍率：' + esc(gamma) + '；各节点共用此倍率。</p>' : '') +
-        (otherFields.length ? '<div class="qs-parameter-grid">' + otherFields.map(function (field) { return renderParameterField(field, false); }).join("") + '</div>' : '') :
+        (showNodes && gammaField && !explicitField ? '<p class="helper">当前默认倍率：' + esc(gamma) + '；各节点共用此倍率。</p>' : '') +
+        (otherFields.length ? '<div class="qs-parameter-grid">' + otherFields.map(function (field) {
+          const betaBoundary = field.path.endsWith(".start_epoch") && !["linear_after", "linear_decay"].includes(name) && group.fields.some(item => item.path.endsWith(".beta1_before"));
+          return renderParameterField(betaBoundary ? {...field, note:"Adam β₁ 的切换轮次；此后使用后段系数。"} : field, false);
+        }).join("") + '</div>' : '') :
         '<p class="helper">学习率保持本阶段的起始值；训练阶段仍会执行。</p>') + (compact ? '</div></div>' : '</section>');
   }
   function renderPlanParameters() {
@@ -719,8 +920,7 @@
     if (!state.planSchema) return '<p class="helper">正在加载当前运行配置的参数…</p>';
     // Dataset, noise and the single experiment seed are controlled in the
     // earlier steps; never present duplicate editors for the same setting.
-    const earlierStepPaths = new Set(["data.name", "noise.name", "noise.rate", "noise.seed", "seed"]);
-    const fields = (state.planSchema.fields || []).filter(function (field) { return field.visible !== false && !earlierStepPaths.has(field.path); });
+    const fields = (state.planSchema.fields || []).filter(function (field) { return field.visible !== false && !isQuickStartInput(field.path); });
     const maxSteps = fields.find(function (field) { return field.path === "trainer.max_steps"; });
     const stepBudget = state.planSchema.method === "l2rw" && Number(scheduleValue(maxSteps)) > 0;
     const unusedBudgetPaths = new Set(stepBudget ? ["trainer.epochs"] : ["trainer.max_steps"]);
@@ -744,9 +944,12 @@
       return hasNodes && (explicit?.editable || gamma?.editable) && base?.editable && (name === "multistep" || group.fields.some(function (field) { return field.path === group.prefix + ".step_milestones"; })) ? [base.path] : [];
     }));
     const regular = fields.filter(function (field) { return !unusedBudgetPaths.has(field.path) && !movedPaths.has(field.path) && !schedulePaths.has(field.path) && !(segmentablePaths.has(field.path) && state.segmentedPaths[field.path] !== false); });
-    const defaults = regular.filter(function (field) { return field.display_group === "default"; });
-    const advanced = regular.filter(function (field) { return field.display_group === "advanced"; });
-    const restricted = fields.filter(function (field) { return field.display_group === "restricted"; });
+    const [defaults, advanced, restricted] = groupParameterCards([
+      regular.filter(function (field) { return field.display_group === "default"; }),
+      regular.filter(function (field) { return field.display_group === "advanced"; }),
+      fields.filter(function (field) { return field.display_group === "restricted" && !schedulePaths.has(field.path); })
+    ]);
+    const renderCard = function (card) { return renderParameterCard(card, segmentablePaths); };
     const changed = Object.keys(state.parameterDraft).length > 0;
     const timeline = renderTrainingTimeline(fields);
     const schedulePlan = schedules.length ? '<div class="qs-training-plan"><h4>模型训练计划 · 学习率设置</h4>' + (timeline ? '<p class="helper">各阶段独立设置；关闭变化后仍会训练。</p>' : '') + schedules.map(function (group) { return renderScheduleControl(group, fields, Boolean(timeline)); }).join("") + '</div>' : '';
@@ -756,10 +959,10 @@
     const splitChoice = ["fold", "noisy validation manifest"].includes(state.planSchema.validation_policy?.source) ? "" :
       '<label class="helper"><input type="checkbox" id="qs-repartition-validation"' +
       (state.parameterDraft._repartitionValidation ? ' checked' : '') + '> 从原训练池重新划分验证集（不选择则保留当前方案的划分）</label>';
-    return '<div class="qs-parameter-panel">' + suggestions + splitChoice + timeline + schedulePlan + '<h4>可修改的训练参数</h4><p class="helper" data-qs-split-summary>' + esc(splitAllocationText()) + '</p><div class="qs-parameter-grid">' + defaults.map(function (field) { return renderParameterField(field, segmentablePaths.has(field.path)); }).join("") + '</div>' +
-      (advanced.length ? '<details class="qs-parameter-advanced"><summary>高级参数（' + advanced.length + '）</summary><div class="qs-parameter-grid">' + advanced.map(function (field) { return renderParameterField(field, segmentablePaths.has(field.path)); }).join("") + '</div></details>' : '') +
-      (restricted.length ? '<details class="qs-parameter-advanced"><summary>禁止在 Web 修改的专属参数（' + restricted.length + '）</summary><p class="helper">这些值由配置契约固定；此处仅供查看。</p><div class="qs-parameter-grid">' + restricted.map(function (field) { return renderParameterField(field, false); }).join("") + '</div></details>' : '') +
-      (changed ? '<p class="qs-feedback qs-warning">参数已修改。预演或运行前会保存为本次自定义配置并重新检查；不会改动论文原始 Recipe。</p>' : '') + '</div>';
+    return '<div class="qs-parameter-panel">' + suggestions + splitChoice + timeline + schedulePlan + '<h4>可修改的训练参数</h4><p class="helper" data-qs-split-summary>' + esc(splitAllocationText()) + '</p><div class="qs-parameter-grid">' + defaults.map(renderCard).join("") + '</div>' +
+      (advanced.length ? '<details class="qs-parameter-advanced"><summary>高级参数（' + advanced.length + '）</summary><div class="qs-parameter-grid">' + advanced.map(renderCard).join("") + '</div></details>' : '') +
+      (restricted.length ? '<details class="qs-parameter-advanced"><summary>禁止在 Web 修改的专属参数（' + restricted.length + '）</summary><p class="helper">这些值由配置契约固定；此处仅供查看。</p><div class="qs-parameter-grid">' + restricted.map(renderCard).join("") + '</div></details>' : '') +
+      (changed ? '<p class="qs-feedback qs-warning">参数已修改，仅写入本次配置；不会改动论文原始 YAML。开始前会验证这份配置。</p>' : '') + '</div>';
   }
 
   function quickStartSteps() {
@@ -808,7 +1011,7 @@
     return '<section class="qs-step qs-next-actions"><h3>完整方法兼容性引导</h3><p>' + intro + '</p>' + renderQuickStartCarousel() + '</section>';
   }
   function render() {
-    if (!panel) return;
+    if (!panel || context?.isActive?.() === false) return;
     if (state.dataset && context && context.datasetReady) context.datasetReady(state.dataset);
     if (context && context.paperSelected) context.paperSelected(state.methods.find(function (item) { return item.paper_id === state.selectedPaperId; }) || null);
     const compact = Boolean(context && context.compact);
@@ -828,7 +1031,7 @@
     }
     const path = document.getElementById("qs-path");
     path && path.addEventListener("input", function () {
-      changeDatasetPath(this.value, false);
+      if (!changeDatasetPath(this.value, false)) { this.value = state.path; return; }
       panel.querySelector(".qs-dataset-card")?.remove();
       const next = document.getElementById("qs-next");
       if (next) next.disabled = state.loading || !state.path;
@@ -836,21 +1039,44 @@
     path && path.addEventListener("change", render);
     document.getElementById("qs-pick")?.addEventListener("click", pickPath);
     document.getElementById("qs-registered")?.addEventListener("change", function () {
-      if (this.value) { changeDatasetPath(this.value); registerPath(state.path, null, true); }
+      if (this.value && changeDatasetPath(this.value)) registerPath(state.path, null, true);
+      else this.value = state.dataset?.path || "";
     });
     panel.querySelectorAll(".qs-candidate").forEach(function (button) { button.addEventListener("click", function () { registerPath(state.path, this.dataset.adapter); }); });
     document.getElementById("qs-noise")?.addEventListener("change", updateNoise);
+    document.getElementById("qs-use-dataset-noise")?.addEventListener("click", function () {
+      state.noiseSelection = datasetNoiseDefault(state.noise);
+      invalidateMethodView();
+      state.error = "";
+      render();
+    });
     document.getElementById("qs-add-noise")?.addEventListener("change", updateNoise);
     document.getElementById("qs-rate")?.addEventListener("change", updateNoise);
     document.getElementById("qs-rho-positive")?.addEventListener("change", updateNoise);
     document.getElementById("qs-rho-negative")?.addEventListener("change", updateNoise);
     document.getElementById("qs-transition-matrix")?.addEventListener("change", updateNoise);
     document.getElementById("qs-noise-path")?.addEventListener("change", updateNoise);
+    const noisePicker = document.getElementById("qs-noise-pick");
+    noisePicker?.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    noisePicker?.addEventListener("click", async function () {
+      try {
+        const input = document.getElementById("qs-noise-path");
+        const result = await post("/api/picker", {mode:"open_file", kind:"all", initial:input?.value || ""}, "正在打开文件选择器…");
+        const current = document.getElementById("qs-noise-path");
+        if (!result.cancelled && result.path && current) {
+          current.value = result.path;
+          updateNoise();
+        }
+      } catch (error) {
+        state.error = String(error.message || error);
+        render();
+      }
+    });
     document.getElementById("qs-seed")?.addEventListener("change", updateNoise);
     document.getElementById("qs-native-rate-status")?.addEventListener("change", function () { state.nativeRateMode = this.value; render(); });
     document.getElementById("qs-save-native-rate")?.addEventListener("click", saveNativeRate);
     document.getElementById("qs-open-dataset-facts")?.addEventListener("click", function () { context?.switchModule?.("data"); });
-    document.getElementById("qs-confirm-labels")?.addEventListener("click", async function () { state.labelsConfirmed = true; render(); if (!await loadMethods()) return; if (state.pendingPaper) await continuePendingPaper(); else recheckSelectedPaper(); });
+    document.getElementById("qs-confirm-labels")?.addEventListener("click", async function () { state.labelsConfirmed = true; render(); if (state.pendingPaper) await continuePendingPaper(); });
     document.getElementById("qs-methods-panel")?.addEventListener("toggle", function () { state.methodListExpanded = this.open; });
     document.getElementById("qs-prev")?.addEventListener("click", function () { state.currentStep = Math.max(0, state.currentStep - 1); render(); });
     document.getElementById("qs-next")?.addEventListener("click", advanceQuickStart);
@@ -860,7 +1086,7 @@
       render();
     });
     panel.querySelectorAll(".qs-carousel-dot").forEach(function (button) { button.addEventListener("click", function () { const target = Number(this.dataset.qsStep); if (!this.disabled) { state.currentStep = target; if (quickStartSteps()[target].id === "review") reviewPlan(); else render(); } }); });
-    panel.querySelectorAll(".qs-method-card").forEach(function (button) { button.addEventListener("click", function () { const item = state.methods.find(function (entry) { return entry.paper_id === button.dataset.paper; }); if (!item || !["ready", "needs_input"].includes(item.status)) return; state.selectedPaperId = this.dataset.paper; state.methodInputs = {}; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.methodListExpanded = false; render(); buildPlan(); }); });
+    panel.querySelectorAll(".qs-method-card").forEach(function (button) { button.addEventListener("click", function () { const item = state.methods.find(function (entry) { return entry.paper_id === button.dataset.paper; }); if (!item || !["ready", "needs_input"].includes(item.status) || state.selectedPaperId === this.dataset.paper || !confirmConfigurationChange()) return; state.selectedPaperId = this.dataset.paper; state.methodInputs = {}; state.plan = null; state.review = null; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.methodListExpanded = false; render(); buildPlan(); }); });
     panel.querySelectorAll(".qs-required-input").forEach(function (input) { input.addEventListener("input", function () { state.methodInputs[this.dataset.inputKey] = this.value; }); });
     document.getElementById("qs-back-to-noise")?.addEventListener("click", function () {
       const index = quickStartStepIndex("noise");
@@ -872,9 +1098,33 @@
       if (context?.openPaperDetails) context.openPaperDetails(state.selectedPaperId);
       else context?.switchModule?.("papers");
     });
+    bindPlanParameters(panel.querySelector(".qs-parameter-panel"));
+    document.getElementById("qs-apply-inputs")?.addEventListener("click", buildPlan);
+    document.getElementById("qs-run")?.addEventListener("click", function () { executePlan(); });
+    if (renderedStep !== state.currentStep) {
+      renderedStep = state.currentStep;
+      window.scrollConsoleToTop?.();
+    }
+  }
+  function refreshPlanParameters() {
+    const editor = panel.querySelector(".qs-parameter-panel");
+    if (!editor) return;
+    const details = Array.from(editor.querySelectorAll("details"), item => item.open);
+    const active = document.activeElement;
+    const focusKey = item => [item.tagName, JSON.stringify(item.dataset), item.getAttribute("aria-label")].join("|");
+    const key = active && editor.contains(active) ? focusKey(active) : null;
+    const template = document.createElement("template");
+    template.innerHTML = renderPlanParameters();
+    const next = template.content.firstElementChild;
+    editor.replaceWith(next);
+    next.querySelectorAll("details").forEach((item, index) => { item.open = details[index] ?? false; });
+    bindPlanParameters(next);
+    if (key) Array.from(next.querySelectorAll("input, select, button, textarea, summary")).find(item => focusKey(item) === key)?.focus({preventScroll:true});
+  }
+  function bindPlanParameters(panel) {
+    if (!panel) return;
     function markParameterEdited() {
-      const note = panel.querySelector(".qs-parameter-panel > .qs-feedback");
-      if (!note) panel.querySelector(".qs-parameter-panel")?.insertAdjacentHTML("beforeend", '<p class="qs-feedback qs-warning">参数已修改。预演或运行前会保存为本次自定义配置并重新检查；不会改动论文原始 Recipe。</p>');
+      if (!panel.querySelector(":scope > .qs-feedback")) panel.insertAdjacentHTML("beforeend", '<p class="qs-feedback qs-warning">参数已修改，仅写入本次配置；不会改动论文原始 YAML。开始前会验证这份配置。</p>');
     }
     panel.querySelectorAll("[data-qs-param]").forEach(function (input) { input.addEventListener(input.tagName === "SELECT" ? "change" : "input", function () {
       window.parameterChoiceHelp.update(input);
@@ -896,6 +1146,11 @@
         }
       }
       markParameterEdited();
+      for (const changed of [path, ...(field?.linked_fields || [])]) updateModelOptions(panel, changed);
+      if (path.endsWith(".early_stopping")) {
+        const monitor = Array.from(panel.querySelectorAll("[data-qs-early-monitor]")).find(node => node.dataset.qsEarlyMonitor === path);
+        if (monitor) monitor.hidden = !this.checked;
+      }
     }); });
     window.parameterListEditor.bind(panel, function (path) { return Array.from(panel.querySelectorAll('[data-qs-param]')).find(function (input) { return input.dataset.qsParam === path; }); });
     const budgetPaths = new Set(scheduleGroups(state.planSchema?.fields || []).map(function (group) { return scheduleBudgetField(group, state.planSchema.fields)?.path; }).filter(Boolean));
@@ -904,18 +1159,21 @@
     }
     budgetPaths.add("trainer.max_steps");
     panel.querySelectorAll("[data-qs-param]").forEach(function (input) {
-      if (budgetPaths.has(input.dataset.qsParam)) input.addEventListener("change", render);
+      if (budgetPaths.has(input.dataset.qsParam)) input.addEventListener("change", refreshPlanParameters);
     });
     panel.querySelectorAll("[data-qs-segment-param]").forEach(function (checkbox) { checkbox.addEventListener("change", function () {
       state.segmentedPaths[this.dataset.qsSegmentParam] = this.checked;
-      render();
+      refreshPlanParameters();
     }); });
     panel.querySelectorAll("[data-qs-schedule-expand]").forEach(function (button) { button.addEventListener("click", function () {
       const prefix = this.dataset.qsScheduleExpand;
       state.expandedSchedules[prefix] = !state.expandedSchedules[prefix];
-      render();
+      refreshPlanParameters();
     }); });
-    panel.querySelectorAll(".qs-schedule-mode select").forEach(function (select) { select.addEventListener("change", render); });
+    panel.querySelectorAll(".qs-schedule-mode select").forEach(function (select) { select.addEventListener("change", function () {
+      setScheduleMode(this.dataset.qsParam.slice(0, -5), this.value);
+      refreshPlanParameters();
+    }); });
     function scheduleField(prefix, suffix) {
       return (state.planSchema?.fields || []).find(function (field) { return field.path === prefix + "." + suffix; });
     }
@@ -937,7 +1195,7 @@
     panel.querySelectorAll("[data-qs-schedule-toggle]").forEach(function (toggle) { toggle.addEventListener("change", function () {
       setScheduleEnabled(this.dataset.qsScheduleToggle, this.checked);
       if (this.checked) state.expandedSchedules[this.dataset.qsScheduleToggle] = true;
-      render();
+      refreshPlanParameters();
     }); });
     panel.querySelectorAll("[data-qs-schedule-milestone]").forEach(function (input) { input.addEventListener("change", function () {
       const field = scheduleMilestoneField(this.dataset.qsScheduleMilestone);
@@ -954,7 +1212,7 @@
       const ordered = milestones.map(function (point, index) { return {point:point, rate:explicit?.[index]}; }).sort(function (a, b) { return a.point - b.point; });
       state.parameterDraft[field.path] = JSON.stringify(ordered.map(function (item) { return item.point; }));
       if (explicitField && explicit) state.parameterDraft[explicitField.path] = JSON.stringify(ordered.map(function (item) { return item.rate; }));
-      render();
+      refreshPlanParameters();
     }); });
     panel.querySelectorAll("[data-qs-schedule-add]").forEach(function (button) { button.addEventListener("click", function () {
       const field = scheduleMilestoneField(this.dataset.qsScheduleAdd);
@@ -966,7 +1224,7 @@
       milestones.push(next);
       state.parameterDraft[field.path] = JSON.stringify(milestones);
       if (explicitField && explicit) state.parameterDraft[explicitField.path] = JSON.stringify(explicit.concat(explicit.at(-1) ?? Number(scheduleValue(scheduleBaseField(this.dataset.qsScheduleAdd, state.planSchema?.fields || [])))));
-      render();
+      refreshPlanParameters();
     }); });
     panel.querySelectorAll("[data-qs-schedule-remove]").forEach(function (button) { button.addEventListener("click", function () {
       const field = scheduleMilestoneField(this.dataset.qsScheduleRemove);
@@ -977,7 +1235,7 @@
       milestones.splice(Number(this.dataset.index), 1);
       state.parameterDraft[field.path] = JSON.stringify(milestones);
       if (explicitField && explicit) { explicit.splice(Number(this.dataset.index), 1); state.parameterDraft[explicitField.path] = JSON.stringify(explicit); }
-      render();
+      refreshPlanParameters();
     }); });
     panel.querySelectorAll("[data-qs-schedule-rate]").forEach(function (input) { input.addEventListener("change", function () {
       const prefix = this.dataset.qsScheduleRate;
@@ -999,28 +1257,22 @@
         const values = currentScheduleRates(prefix);
         values[Number(this.dataset.index)] = rate;
         state.parameterDraft[explicitField.path] = JSON.stringify(values);
-        render();
+        refreshPlanParameters();
         return;
       }
       state.parameterDraft[gammaField.path] = String(Math.pow(rate / base, 1 / (Number(this.dataset.index) + 1)));
-      render();
+      refreshPlanParameters();
     }); });
-    document.getElementById("qs-apply-inputs")?.addEventListener("click", buildPlan);
-    document.getElementById("qs-run")?.addEventListener("click", function () { executePlan(); });
-    if (renderedStep !== state.currentStep) {
-      renderedStep = state.currentStep;
-      window.scrollConsoleToTop?.();
-    }
   }
   function loadPlanSchema(plan) {
     const signature = planRequestSignature();
     const current = function () { return state.plan?.plan_id === plan.plan_id && state.selectedPaperId === plan.paper_id && signature === planRequestSignature(); };
     const selected = state.methods.find(function (item) { return item.paper_id === plan.paper_id; });
-    const source = plan.recipe_id ? "recipe=" + encodeURIComponent(plan.recipe_id)
+    const source = plan.recipe_id ? "recipe=" + encodeURIComponent(plan.recipe_id) + "&quickstart_dataset=" + encodeURIComponent(state.dataset.alias)
       : plan.generated_config_path ? "path=" + encodeURIComponent(plan.generated_config_path) + "&recipe_hint=" + encodeURIComponent(selected?.recipe_id || "") : "";
     if (!source) return Promise.resolve();
     const datasetQuery = "&dataset_alias=" + encodeURIComponent(state.dataset?.alias || "");
-    return request("/api/config-schema?" + source + datasetQuery, undefined, "正在读取参数…").then(function (schema) {
+    return readOnce("/api/config-schema?" + source + datasetQuery, "正在读取参数…").then(function (schema) {
       if (!current()) return;
       state.planSchema = schema;
       state.parameterError = "";
@@ -1038,7 +1290,14 @@
       const stageSwitch = field.kind === "boolean" && /\.(early_stopping|warmup_early_stopping)$/.test(field.path);
       const hasDraft = Object.prototype.hasOwnProperty.call(state.parameterDraft, field.path);
       if (!hasDraft && !stageSwitch) continue;
-      if (!field.editable || field.visible === false || field.path === "data.name") continue;
+      if (!field.editable || field.visible === false || isQuickStartInput(field.path)) continue;
+      const group = scheduleGroups(fields).find(group => field.path.startsWith(group.prefix + ".") && field.path !== group.prefix + ".name");
+      if (group) {
+        const name = scheduleValue(group.fields.find(item => item.path === group.prefix + ".name"));
+        const stepBased = group.fields.some(item => item.path.endsWith(".step_milestones"));
+        const active = scheduleModeFields(name, stepBased, group.fields);
+        if (!active.includes(field.path.slice(group.prefix.length + 1))) continue;
+      }
       const raw = hasDraft ? state.parameterDraft[field.path] : field.value;
       let value = raw;
       if (field.kind === "number") {
@@ -1058,9 +1317,12 @@
           if (!forReview && field.kind === "object" && (value === null || Array.isArray(value) || typeof value !== "object")) throw new Error(field.path + " 必须是 JSON 对象");
         }
       }
-      if (stageSwitch || JSON.stringify(value) !== JSON.stringify(field.value)) patches.push({path:field.path, value:value});
+      if (stageSwitch || field.virtual || JSON.stringify(value) !== JSON.stringify(field.value)) patches.push({path:field.path, value:value});
     }
     return patches;
+  }
+  function isQuickStartInput(path) {
+    return /^(?:noise(?:\.|$)|seed$|data\.(?:name|root|path|noise_path|labels_path|annotation_root|seed)$)/.test(path);
   }
   function commandForSavedConfig(command, plan, path) {
     const original = plan.recipe_id ? "--recipe " + plan.recipe_id : "--config " + plan.generated_config_path;
@@ -1088,10 +1350,15 @@
   async function reviewPlan() {
     const plan = state.plan;
     if (!plan || plan.status !== "ready" || !state.planSchema || state.parameterError) return;
-    const token = ++reviewToken;
     const signature = reviewSignature();
-    const current = function () { return token === reviewToken && signature === reviewSignature() && quickStartSteps()[state.currentStep]?.id === "review"; };
-    state.review = {phase:"saving", signature, lines:[]};
+    if (state.review?.signature === signature && state.review.phase !== "error"
+        && state.review.phase !== "started" && Date.now() < state.review.expiresAt) {
+      render();
+      return;
+    }
+    const token = ++reviewToken;
+    const current = function () { return token === reviewToken && signature === reviewSignature(); };
+    state.review = {phase:"saving", signature, lines:[], expiresAt:Date.now() + 9 * 60 * 1000};
     render();
     async function jsonRequest(url, body) {
       const response = await fetch(url, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : undefined);
@@ -1141,6 +1408,7 @@
   async function executePlan() {
     const review = state.review;
     if (review?.phase !== "ready" || review.signature !== reviewSignature()) return;
+    if (Date.now() >= review.expiresAt) return reviewPlan();
     const acknowledge = review.details?.requires_paper_ack === true;
     if (acknowledge && !window.confirm("此配置偏离论文参考参数。确认接受 Review 中列出的变化并启动训练？")) return;
     review.phase = "saving"; updateReview();
@@ -1163,32 +1431,40 @@
   function updateNoise(event) {
     const native = ["native", "noisy"].includes(state.noise?.dataset_state);
     const addNoise = !native && state.noise?.dataset_state === "clean" && Boolean(document.getElementById("qs-add-noise")?.checked);
-    const key = native ? "native" : addNoise ? (document.getElementById("qs-noise")?.value || (state.noise.options || []).find(function (item) { return item.key !== "clean"; })?.key) : "clean";
+    const key = native ? "native" : addNoise ? (document.getElementById("qs-noise")?.value || "") : "clean";
     const selected = (state.noise?.options || []).find(function (item) { return item.key === key; });
-    const rawRate = document.getElementById("qs-rate")?.value;
-    const rate = addNoise && selected?.requires_rate ? Number(rawRate ?? state.noiseSelection.rate ?? 0.2) : null;
+    const sameType = key === state.noiseSelection.key;
+    const rawRate = sameType ? document.getElementById("qs-rate")?.value : undefined;
+    const rateRaw = rawRate ?? (sameType ? state.noiseSelection.rate : null) ?? 0.2;
+    const rate = addNoise && selected?.requires_rate ? (String(rateRaw).trim() === "" ? null : Number(rateRaw)) : null;
     const binary = addNoise && key === "binary_asymmetric_rcn";
     const positiveInput = document.getElementById("qs-rho-positive");
     const negativeInput = document.getElementById("qs-rho-negative");
-    const positive = binary ? Number(positiveInput?.value ?? state.noiseSelection.rho_positive ?? 0.2) : null;
-    const negative = binary ? Number(negativeInput?.value ?? state.noiseSelection.rho_negative ?? 0.1) : null;
-    if (binary && (positiveInput?.value === "" || negativeInput?.value === "" || !Number.isFinite(positive) || !Number.isFinite(negative) || positive < 0 || negative < 0 || positive + negative >= 1)) {
-      state.error = "正类和负类翻转率都必须非负，且两者之和小于 1"; render(); return;
-    }
-    if (addNoise && selected?.requires_rate && (rawRate === "" || !Number.isFinite(rate) || rate < 0 || rate > 1)) {
-      state.error = "人工噪声率必须是 0 到 1 之间的数字"; render(); return;
-    }
+    const positiveRaw = positiveInput?.value ?? state.noiseSelection.rho_positive ?? 0.2;
+    const negativeRaw = negativeInput?.value ?? state.noiseSelection.rho_negative ?? 0.1;
+    const positive = binary ? (String(positiveRaw).trim() === "" ? null : Number(positiveRaw)) : null;
+    const negative = binary ? (String(negativeRaw).trim() === "" ? null : Number(negativeRaw)) : null;
     state.error = "";
     let matrix = null;
     if (key === "class_conditional") {
       try {
         matrix = JSON.parse(document.getElementById("qs-transition-matrix")?.value || JSON.stringify(Array.from({length:state.dataset.num_classes}, function (_, row) { return Array.from({length:state.dataset.num_classes}, function (_, col) { return Number(row === col); }); })));
-        if (!Array.isArray(matrix) || matrix.length !== state.dataset.num_classes || matrix.some(function (row) { return !Array.isArray(row) || row.length !== matrix.length || row.some(function (value) { return typeof value !== "number" || !Number.isFinite(value) || value < 0; }) || Math.abs(row.reduce(function (sum, value) { return sum + value; }, 0) - 1) > 1e-8; })) throw new Error("matrix");
-      } catch (error) { state.error = "转移矩阵须与类别数一致，各项非负且每行之和为 1"; render(); return; }
+      } catch (error) { matrix = null; }
     }
-    const labelPath = key === "external_torch" ? (document.getElementById("qs-noise-path")?.value || state.noiseSelection.path || "").trim() : null;
-    state.noiseSelection = {kind:native ? "native" : addNoise ? "synthetic" : "clean", key:key, rate:rate, seed:Number(document.getElementById("qs-seed")?.value ?? 1), rho_positive:positive, rho_negative:negative, transition_matrix:matrix, path:labelPath};
+    const labelPath = key === "external_torch" ? (document.getElementById("qs-noise-path")?.value ?? state.noiseSelection.path ?? "").trim() : null;
+    const rawSeed = document.getElementById("qs-seed")?.value ?? 1;
+    const seed = String(rawSeed).trim() === "" ? null : Number(rawSeed);
+    const selection = {kind:native ? "native" : addNoise ? "synthetic" : "clean", key:key, rate:rate, seed:seed, rho_positive:positive, rho_negative:negative, transition_matrix:matrix, path:labelPath};
+    if (JSON.stringify(selection) === JSON.stringify(state.noiseSelection)) return;
+    state.noiseSelection = selection;
+    invalidateMethodView();
+    render();
+  }
+
+  function invalidateMethodView() {
     state.methods = [];
+    state.methodCheckSignature = "";
+    state.selectedPaperId = "";
     state.methodListExpanded = false;
     state.methodInputs = {};
     state.plan = null;
@@ -1196,8 +1472,38 @@
     state.parameterDraft = {};
     state.segmentedPaths = {};
     state.scheduleStash = {};
-    render();
-    loadMethods().then(function (current) { if (current) recheckSelectedPaper({navigate:false}); });
+    state.review = null;
+    ++reviewToken;
+    ++methodsToken;
+    ++planToken;
+  }
+
+  function validateNoiseSelectionForCheck() {
+    const selection = state.noiseSelection || {};
+    const mismatch = noiseDatasetMismatch();
+    if (mismatch) { state.error = mismatch; render(); return false; }
+    if (!Number.isSafeInteger(selection.seed) || selection.seed < 0) { state.error = "随机种子须填写非负整数"; render(); return false; }
+    if (selection.kind === "synthetic") {
+      const option = (state.noise?.options || []).find(function (item) { return item.key === selection.key; });
+      if (!option) { state.error = "请选择噪声类型"; render(); return false; }
+      if (option.requires_rate && (!Number.isFinite(selection.rate) || selection.rate < 0 || selection.rate > 1)) {
+        state.error = "人工噪声率须填写 0 到 1 之间的数字"; render(); return false;
+      }
+      if (selection.key === "binary_asymmetric_rcn" && (!Number.isFinite(selection.rho_positive) || !Number.isFinite(selection.rho_negative) || selection.rho_positive < 0 || selection.rho_negative < 0 || selection.rho_positive + selection.rho_negative >= 1)) {
+        state.error = "正类和负类翻转率都必须非负，且两者之和小于 1"; render(); return false;
+      }
+      if (selection.key === "class_conditional") {
+        const matrix = selection.transition_matrix;
+        if (!Array.isArray(matrix) || matrix.length !== state.dataset.num_classes || matrix.some(function (row) { return !Array.isArray(row) || row.length !== matrix.length || row.some(function (value) { return typeof value !== "number" || !Number.isFinite(value) || value < 0; }) || Math.abs(row.reduce(function (sum, value) { return sum + value; }, 0) - 1) > 1e-8; })) {
+          state.error = "转移矩阵须与类别数一致，各项非负且每行之和为 1"; render(); return false;
+        }
+      }
+      if (selection.key === "external_torch" && !String(selection.path || "").trim()) {
+        state.error = "请提供外部标签文件路径"; render(); return false;
+      }
+    }
+    state.error = "";
+    return true;
   }
   function saveNativeRate() {
     const value = Number(document.getElementById("qs-native-rate-value")?.value);
@@ -1206,8 +1512,9 @@
       state.error = "请填写 0 到 1 之间的原始噪声率，并说明数字的依据"; render(); return;
     }
     const rate = {status:state.nativeRateMode, value:value, provenance:source};
-    post("/api/datasets/" + encodeURIComponent(state.dataset.alias) + "/declarations", {declarations:{noise_rate:rate}}, "正在保存数据集噪声率…")
-      .then(function () { state.error = ""; return loadNoise(); })
+    const alias = state.dataset.alias;
+    post("/api/datasets/" + encodeURIComponent(alias) + "/declarations", {declarations:{noise_rate:rate}}, "正在保存数据集噪声率…")
+      .then(function () { state.error = ""; return datasetFactsChanged(alias); })
       .catch(function (error) { state.error = String(error.message || error); render(); });
   }
   async function advanceQuickStart() {
@@ -1217,6 +1524,17 @@
     if (!quickStartCanAdvance(active)) return;
     if (active.id === "dataset" && !state.dataset) {
       await probeAndRegister();
+      return;
+    }
+    if (active.id === "noise") {
+      if (!validateNoiseSelectionForCheck()) return;
+      if (!await loadMethods()) return;
+      if (quickStartSteps()[state.currentStep]?.id !== "noise") return;
+      if (state.pendingPaper) { await continuePendingPaper(true); return; }
+      const methodIndex = quickStartStepIndex("methods");
+      if (methodIndex < 0) { state.error = "没有可检查的论文方法。"; render(); return; }
+      state.currentStep = methodIndex;
+      render();
       return;
     }
     state.currentStep = Math.min(steps.length - 1, state.currentStep + 1);
@@ -1229,57 +1547,95 @@
     state.error = "";
     return post("/api/quick-start/probe", {path:state.path}, "正在识别数据集格式…").then(function (payload) { state.probe = payload; render(); if (payload.status === "detected" || payload.status === "already_registered") return registerPath(state.path, null, payload.status === "already_registered"); }).catch(function (error) { state.error = String(error.message || error); render(); });
   }
-  function registerPath(path, adapter, alreadyRegistered) {
+  function registerPath(path, adapter, alreadyRegistered, discardConfirmed = false) {
+    if (!discardConfirmed && state.dataset && !confirmConfigurationChange()) return Promise.resolve(null);
     const message = "正在读取数据集…";
-    return post("/api/quick-start/register", {path:path, adapter:adapter || ""}, message).then(function (payload) { if (payload.kind !== "dataset") { state.probe = payload; render(); return; } state.dataset = payload.dataset; state.path = payload.dataset.path; state.error = ""; state.selectedPaperId = ""; state.plan = null; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.methodListExpanded = false; state.currentStep = 0; return loadRegistered().then(function () { render(); return loadNoise(); }).then(function () { if (state.noise) state.currentStep = quickStartStepIndex("noise"); render(); }); }).catch(function (error) { state.error = String(error.message || error); render(); return null; });
+    const register = function () { return post("/api/quick-start/register", {path:path, adapter:adapter || ""}, message); };
+    const result = alreadyRegistered && registeredDatasets.has(path)
+      ? Promise.resolve(registeredDatasets.get(path)) : register();
+    return result.then(async function (payload) {
+      if (payload.kind !== "dataset") { state.probe = payload; render(); return; }
+      registeredDatasets.set(payload.dataset.path, payload);
+      state.dataset = payload.dataset;
+      state.path = payload.dataset.path;
+      state.error = "";
+      invalidateMethodView();
+      if (!alreadyRegistered) {
+        reads.delete("/api/datasets");
+        await loadRegistered();
+      }
+      await loadNoise();
+      if (state.noise) state.currentStep = quickStartStepIndex("noise");
+      render();
+    }).catch(function (error) { state.error = String(error.message || error); render(); return null; });
+  }
+  function noiseOptionsUrl(alias) {
+    return "/api/quick-start/noises?dataset=" + encodeURIComponent(alias);
+  }
+  function datasetFactsChanged(alias) {
+    reads.delete(noiseOptionsUrl(alias));
+    datasetRevisions.set(alias, (datasetRevisions.get(alias) || 0) + 1);
+    if (state.dataset?.alias !== alias) return Promise.resolve();
+    invalidateMethodView();
+    state.noise = null;
+    state.currentStep = 0;
+    if (context?.isActive?.() === false) return Promise.resolve();
+    return openNoiseStep(alias);
+  }
+  function openNoiseStep(alias) {
+    return loadNoise().then(function () {
+      if (state.dataset?.alias === alias) state.currentStep = quickStartStepIndex("noise");
+      render();
+    });
+  }
+  function datasetNoiseDefault(payload) {
+    const key = ["native", "noisy"].includes(payload.dataset_state) ? "native" : "clean";
+    return {kind:key, key:key, rate:null, seed:state.noiseSelection.seed};
+  }
+  function noiseDatasetMismatch() {
+    if (!state.noise) return "";
+    const kind = state.noiseSelection.kind;
+    const native = ["native", "noisy"].includes(state.noise.dataset_state);
+    if (native && kind !== "native") return "当前数据集已含噪声，先前的标签设置不适用。";
+    if (!native && kind === "native") return "先前选择了使用原始噪声，当前数据集不支持该设置。";
+    if (kind === "synthetic" && state.noise.dataset_state !== "clean") return "当前数据集不能添加人工噪声。";
+    return "";
   }
   function loadNoise() {
-    const dataset = state.dataset?.alias;
-    if (!dataset) return Promise.resolve();
-    const token = ++noiseToken;
-    const current = () => token === noiseToken && state.dataset?.alias === dataset;
-    return request("/api/quick-start/noises?dataset=" + encodeURIComponent(dataset), undefined, "正在读取标签与噪声…").then(function (payload) {
-      if (!current()) return;
-      state.noise = payload; state.nativeRateMode = "unknown"; state.labelsConfirmed = !payload.requires_confirmation;
-      if (["native", "noisy"].includes(payload.dataset_state)) state.noiseSelection = {kind:"native", key:"native", rate:null, seed:state.noiseSelection.seed ?? 1};
-      else state.noiseSelection = {kind:"clean", key:"clean", rate:null, seed:state.noiseSelection.seed ?? 1};
-      if (state.selectedPaperId) { state.plan = null; state.planSchema = null; state.methodInputs = {}; }
-      render();
-      return payload.requires_confirmation ? null : loadMethods().then(() => { if (current()) return recheckSelectedPaper(); });
-    }).catch(function (error) { if (current()) throw error; });
-  }
-  function refreshNoiseFacts() {
-    const dataset = state.dataset?.alias;
-    if (!dataset) return Promise.resolve();
-    const token = ++noiseToken;
-    return request("/api/quick-start/noises?dataset=" + encodeURIComponent(dataset), undefined, "正在更新标签…").then(function (payload) {
-      if (token !== noiseToken || state.dataset?.alias !== dataset) return;
-      if (JSON.stringify(payload) === JSON.stringify(state.noise)) return;
+    const alias = state.dataset.alias;
+    return readOnce(noiseOptionsUrl(alias), "正在读取标签与噪声选项…").then(function (payload) {
+      if (state.dataset?.alias !== alias || state.noise === payload) return payload;
       state.noise = payload;
       state.nativeRateMode = "unknown";
       state.labelsConfirmed = !payload.requires_confirmation;
-      state.methods = [];
-      state.plan = null;
-      state.planSchema = null;
-      state.methodInputs = {};
-      state.parameterDraft = {};
-      state.segmentedPaths = {};
-      state.scheduleStash = {};
-      if (["native", "noisy"].includes(payload.dataset_state)) state.noiseSelection = {kind:"native", key:"native", rate:null, seed:state.noiseSelection.seed ?? 1};
-      else if (payload.dataset_state === "unknown" || state.noiseSelection.kind === "native") state.noiseSelection = {kind:"clean", key:"clean", rate:null, seed:state.noiseSelection.seed ?? 1};
+      if (!noiseInitialized) {
+        state.noiseSelection = datasetNoiseDefault(payload);
+        noiseInitialized = true;
+      }
       render();
-      return payload.requires_confirmation ? null : loadMethods().then(recheckSelectedPaper);
-    }).catch(function (error) { state.error = String(error.message || error); render(); });
+      return payload;
+    });
+  }
+  function methodSignature() {
+    const alias = state.dataset?.alias;
+    const noise = state.noiseSelection;
+    return JSON.stringify([alias, noise.kind, noise.key, noise.rate, noise.seed,
+      noise.rho_positive, noise.rho_negative, noise.transition_matrix, noise.path,
+      datasetRevisions.get(alias) || 0]);
   }
   function loadMethods() {
     if (!state.dataset || !state.noiseSelection) return Promise.resolve(false);
+    const signature = methodSignature();
+    if (state.methodCheckSignature === signature && state.methods.length) return Promise.resolve(true);
     const token = ++methodsToken;
-    const signature = JSON.stringify([state.dataset.alias, state.noiseSelection]);
-    const current = function () { return token === methodsToken && signature === JSON.stringify([state.dataset?.alias, state.noiseSelection]); };
-    return post("/api/quick-start/methods", {dataset:state.dataset.alias, noise:state.noiseSelection}, "正在匹配论文方法…").then(function (payload) { if (!current()) return false; state.methods = payload.methods || []; render(); return true; }).catch(function (error) { if (current()) { state.error = String(error.message || error); render(); } return false; });
+    const current = function () { return token === methodsToken && signature === methodSignature(); };
+    const body = {dataset:state.dataset.alias, noise:state.noiseSelection};
+    return reuse(methods, signature, function () {
+      return post("/api/quick-start/methods", body, "正在检查论文与当前数据/噪声是否相容…");
+    }).then(function (payload) { if (!current()) return false; state.methods = payload.methods || []; state.methodCheckSignature = signature; render(); return true; }).catch(function (error) { if (current()) { state.error = String(error.message || error); render(); } return false; });
   }
   function planRequestSignature() {
-    return JSON.stringify([state.dataset?.alias, state.selectedPaperId, state.noiseSelection, state.methodInputs]);
+    return JSON.stringify([methodSignature(), state.selectedPaperId, state.methodInputs]);
   }
   function buildPlan(options) {
     if (!state.dataset || !state.selectedPaperId) return;
@@ -1292,53 +1648,33 @@
     state.plan = null;
     state.planSchema = null;
     state.review = null;
-    return post("/api/quick-start/plan", {dataset:state.dataset.alias, paper_id:state.selectedPaperId, noise:state.noiseSelection, user_inputs:userInputs}, "正在核对…").then(function (payload) { if (!current()) return; state.plan = payload; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.parameterError = ""; const index = quickStartStepIndex("plan"); if (navigate && index >= 0) state.currentStep = index; render(); return loadPlanSchema(payload); }).catch(function (error) { if (!current()) return; state.error = String(error.message || error); render(); });
-  }
-  function recheckSelectedPaper(options) {
-    if (options === false || !state.selectedPaperId || state.error) return;
-    const selected = state.methods.find(function (item) { return item.paper_id === state.selectedPaperId; });
-    if (selected && ["ready", "needs_input"].includes(selected.status)) {
-      return buildPlan(options);
-    } else {
-      state.error = "所选论文不适用当前噪声设置。";
-      if (options?.navigate !== false) state.currentStep = quickStartStepIndex("methods");
+    const body = {dataset:state.dataset.alias, paper_id:state.selectedPaperId, noise:state.noiseSelection, user_inputs:userInputs};
+    const origin = state.currentStep;
+    return reuse(plans, signature, function () {
+      return post("/api/quick-start/plan", body, "正在读取所选论文的 YAML…");
+    }).then(function (payload) {
+      if (!current()) return;
+      state.plan = payload;
+      state.parameterError = "";
+      const index = quickStartStepIndex("plan");
+      if (navigate && index >= 0 && state.currentStep === origin) state.currentStep = index;
       render();
-    }
+      return loadPlanSchema(payload);
+    }).catch(function (error) { if (!current()) return; state.error = String(error.message || error); render(); });
   }
-
-  function schemaValue(schema, path) {
-    const field = (schema?.fields || []).find(function (item) { return item.path === path; });
-    return field ? field.value : undefined;
-  }
-
-  async function continuePendingPaper() {
+  async function continuePendingPaper(methodsChecked = false) {
     const pending = state.pendingPaper;
     if (!pending || !state.dataset || !state.noise) return;
     if (state.noise.requires_confirmation && !state.labelsConfirmed) return;
-    const datasetState = state.noise.dataset_state;
-    const configuredNoise = schemaValue(pending.schema, "noise.name");
-    const configuredRate = schemaValue(pending.schema, "noise.rate");
-    const configuredSeed = schemaValue(pending.schema, "seed");
-    if (configuredSeed != null) state.noiseSelection.seed = Number(configuredSeed);
-    if (["native", "noisy"].includes(datasetState)) {
-      state.noiseSelection = {kind:"native", key:"native", rate:null, seed:state.noiseSelection.seed ?? 1};
-    } else if (datasetState === "clean") {
-      if (!configuredNoise || configuredNoise === "clean") {
-        state.noiseSelection = {kind:"clean", key:"clean", rate:null, seed:state.noiseSelection.seed ?? 1};
-      } else {
-        const option = (state.noise.options || []).find(function (item) { return item.key === configuredNoise; });
-        if (!option) {
-          state.error = "Quick Start 不提供该论文配置的噪声类型：" + configuredNoise;
-          state.currentStep = quickStartStepIndex("noise");
-          render();
-          return;
-        }
-        state.noiseSelection = {kind:"synthetic", key:option.key, rate:option.requires_rate ? Number(configuredRate) : null, seed:state.noiseSelection.seed ?? 1,
-          rho_positive:configuredNoise === "binary_asymmetric_rcn" ? Number(schemaValue(pending.schema, "noise.rho_positive")) : null,
-          rho_negative:configuredNoise === "binary_asymmetric_rcn" ? Number(schemaValue(pending.schema, "noise.rho_negative")) : null,
-          transition_matrix:configuredNoise === "class_conditional" ? schemaValue(pending.schema, "noise.transition_matrix") : null,
-          path:configuredNoise === "external_torch" ? schemaValue(pending.schema, "noise.path") : null};
-      }
+    if (!validateNoiseSelectionForCheck()) return;
+    if (!methodsChecked && !await loadMethods()) return;
+    const selected = state.methods.find(function (item) { return item.paper_id === pending.paperId; });
+    if (!selected || !["ready", "needs_input"].includes(selected.status)) {
+      state.error = selected ? "所选论文与当前数据集或噪声设置不相容。" : "未找到所选论文的适用性结果。";
+      state.currentStep = quickStartStepIndex("methods");
+      state.pendingPaper = null;
+      render();
+      return;
     }
     state.pendingPaper = null;
     state.selectedPaperId = pending.paperId;
@@ -1349,40 +1685,35 @@
     state.segmentedPaths = {};
     state.scheduleStash = {};
     state.methodListExpanded = false;
-    if (!await loadMethods()) return;
-    buildPlan();
+    await buildPlan();
   }
 
   async function openPaper(paperId, recipeId, adapter) {
+    if (!confirmConfigurationChange()) return;
     state.error = "";
     state.pendingPaper = null;
     context?.switchModule?.("quickstart");
     try {
-      const schema = await request("/api/config-schema?recipe=" + encodeURIComponent(recipeId), undefined, "正在读取论文配置…");
-      if (!state.registered.length) await loadRegistered();
-      const requiredAdapter = schemaValue(schema, "data.name") || adapter;
+      if (!registeredLoaded) await loadRegistered();
+      const requiredAdapter = typeof adapter === "string" ? adapter : String(adapter?.name || adapter?.dataset || "");
       const registered = state.registered.find(function (item) { return item.adapter === requiredAdapter; });
-      if (!state.dataset || state.dataset.alias !== registered?.name) {
+      if (!state.dataset) {
         if (!registered) {
           state.currentStep = 0;
-          state.error = "请先登记论文配置需要的数据集（" + requiredAdapter + "），再开始训练。";
+          state.error = "请先登记论文配置对应的数据集（" + (requiredAdapter || "未识别的数据集") + "），再开始训练。";
           render();
           return;
         }
-        await registerPath(registered.location, null, true);
+        await registerPath(registered.location, null, true, true);
       }
       if (!state.dataset || !state.noise) {
         state.currentStep = 0;
         render();
         return;
       }
-      state.pendingPaper = {paperId:paperId, recipeId:recipeId, schema:schema};
-      if (state.noise.requires_confirmation && !state.labelsConfirmed) {
-        state.currentStep = quickStartStepIndex("noise");
-        render();
-        return;
-      }
-      await continuePendingPaper();
+      state.pendingPaper = {paperId:paperId, recipeId:recipeId};
+      state.currentStep = quickStartStepIndex("noise");
+      render();
     } catch (error) {
       state.error = String(error.message || error);
       render();
@@ -1392,9 +1723,17 @@
     panel = target;
     context = options || {};
     renderedStep = null;
-    if (!state.registered.length) loadRegistered().then(render);
+    if (!registeredLoaded && !state.registered.length) loadRegistered().then(render);
+    if (state.dataset && !state.noise) openNoiseStep(state.dataset.alias).catch(function (error) {
+      state.error = String(error.message || error);
+      render();
+    });
     render();
-    if (state.dataset) refreshNoiseFacts();
   }
-  window.quickStartController = {mount:mount, render:render, onModuleEnter:mount, openPaper:openPaper, showCompatibilityGuide:function () { render(); return state.noise ? Promise.resolve() : loadNoise(); }};
+  function refreshNoiseFacts() {
+    return state.dataset ? datasetFactsChanged(state.dataset.alias) : Promise.resolve();
+  }
+  window.quickStartController = {mount:mount, render:render, onModuleEnter:mount, openPaper:openPaper,
+    datasetFactsChanged:datasetFactsChanged,
+    showCompatibilityGuide:function () { render(); return state.noise ? Promise.resolve() : loadNoise(); }};
 }());

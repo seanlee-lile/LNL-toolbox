@@ -37,6 +37,7 @@ class TrainingSnapshot:
     total_steps: int | None = None
     epoch_seconds: float | None = None
     eta_seconds: float | None = None
+    estimated_total_seconds: float | None = None
     displayed_accuracy: float | None = None
     accuracy_split: str | None = None
     budget_scope: str | None = None
@@ -180,6 +181,12 @@ def training_snapshot(
     if not rows:
         rows = stdout_rows
     latest = rows[-1] if rows else {}
+    if not running and latest.get("event") == "final":
+        latest = next(
+            (row for row in reversed(rows[:-1])
+             if isinstance(row.get("stage_epoch", row.get("epoch")), int)),
+            latest,
+        )
     progress = stdout_rows[-1] if stdout_rows else {}
     if (running and "stage_epoch" in progress
             and progress.get("epoch") == latest.get("epoch")
@@ -189,7 +196,12 @@ def training_snapshot(
         latest = {**latest, **progress}
     stage = _stage(latest)
     epoch = latest.get("stage_epoch", latest.get("epoch"))
-    completed_epoch = int(epoch) if isinstance(epoch, int) else None
+    if type(epoch) is int and "stage_epoch" not in latest and (
+        latest.get("event") in {"stage1_epoch", "main_epoch", "diffusion_epoch"}
+        or latest.get("phase") == "final_training"
+    ):
+        epoch += 1
+    completed_epoch = epoch if type(epoch) is int and epoch > 0 else None
     completed_step = next((row["global_step"] for row in reversed(rows) if isinstance(row.get("global_step"), int)), None)
     if running:
         state = "running"
@@ -216,6 +228,14 @@ def training_snapshot(
         and isinstance(stage_epoch, int) and 0 < stage_epoch < total
         else None
     )
+    estimated_total = None
+    steps_per_epoch = latest.get("epoch_steps")
+    total_steps = latest.get("total_steps", context.total_steps)
+    if seconds is not None and seconds > 0:
+        if type(total_steps) is int and total_steps > 0 and type(steps_per_epoch) is int and steps_per_epoch > 0:
+            estimated_total = seconds * total_steps / steps_per_epoch
+        elif total_steps is None and type(total) is int and total > 0:
+            estimated_total = seconds * total
     accuracy_split, accuracy = None, None
     for split in ("clean_validation", "noisy_validation", "validation", "test"):
         accuracy = finite(latest.get(split + "_accuracy"))
@@ -240,6 +260,7 @@ def training_snapshot(
         total_steps=context.total_steps,
         epoch_seconds=seconds,
         eta_seconds=eta,
+        estimated_total_seconds=estimated_total,
         displayed_accuracy=accuracy,
         accuracy_split=accuracy_split,
         budget_scope="stage" if type(stated_total) is int and type(stage_epoch) is int else

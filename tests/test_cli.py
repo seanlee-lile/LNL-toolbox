@@ -993,7 +993,7 @@ class _unified_cli_UnifiedCliTest(unittest.TestCase):
                 fields = ('max_train_samples', 'max_validation_samples', 'max_test_samples')
                 config['data'].update(dict.fromkeys(fields, limit))
                 path.write_text(yaml.safe_dump(config), encoding='utf-8')
-                code, _, error = self.invoke('validate', '--config', str(path))
+                code, _, error = self.invoke('validate', '--no-check-data', '--config', str(path))
                 with self.subTest(limit=limit):
                     if isinstance(limit, str):
                         self.assertEqual(code, 2)
@@ -1005,7 +1005,7 @@ class _unified_cli_UnifiedCliTest(unittest.TestCase):
             for field in fields:
                 del config['data'][field]
             path.write_text(yaml.safe_dump(config), encoding='utf-8')
-            self.assertEqual(self.invoke('validate', '--config', str(path))[0], 0)
+            self.assertEqual(self.invoke('validate', '--no-check-data', '--config', str(path))[0], 0)
 
     def test_mentor_prepare_resolves_only_configured_paths_from_project_root(self) -> None:
         from lnl_toolbox.training.mentor_learning import _mentor_data_config
@@ -1151,7 +1151,7 @@ class _unified_cli_UnifiedCliTest(unittest.TestCase):
                 yaml.safe_dump(student, sort_keys=False), encoding='utf-8'
             )
             code, output, error = self.invoke(
-                'validate', '--config', str(student_path),
+                'validate', '--no-check-data', '--config', str(student_path),
                 '--project-root', str(_unified_cli_ROOT),
             )
             self.assertEqual(code, 0, error)
@@ -1622,7 +1622,7 @@ class _unified_cli_UnifiedCliTest(unittest.TestCase):
         self.assertTrue(output.strip().endswith('cifar10-sym40-smoke.yaml'))
 
     def test_volminnet_validate_dry_run_and_epoch_override(self) -> None:
-        code, _, error = self.invoke('validate', '--recipe', 'cifar10-volminnet-smoke')
+        code, _, error = self.invoke('validate', '--no-check-data', '--recipe', 'cifar10-volminnet-smoke')
         self.assertEqual(code, 0, error)
         code, output, error = self.invoke('run', '--recipe', 'cifar10-volminnet-smoke', '--dry-run', '--no-check-data', '--epochs', '3')
         self.assertEqual(code, 0, error)
@@ -1645,7 +1645,7 @@ class _unified_cli_UnifiedCliTest(unittest.TestCase):
 
     def test_positional_yaml_is_accepted(self) -> None:
         path = _unified_cli_ROOT / 'configs/methods/supervised-baselines/cifar10-sym40-ce-smoke.yaml'
-        code, output, error = self.invoke('validate', str(path))
+        code, output, error = self.invoke('validate', '--no-check-data', str(path))
         self.assertEqual(code, 0, error)
         self.assertIn('supervised', output)
 

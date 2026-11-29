@@ -8,7 +8,7 @@
 .qs-review-center pre { white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; max-width: 100%; }
 .qs-review-center [data-review-locations] { width: 100%; min-height: 0; }
 .qs-review-center details { width: 100%; }
-.qs-review-errors { color: var(--text-primary); border: 1px solid var(--border); padding: 16px; width: 100%; }
+.qs-review-errors { color: var(--code-text); border: 1px solid var(--border); padding: 16px; width: 100%; }
 .qs-is-loading { position: relative; }
 .qs-is-loading button, .qs-is-loading input, .qs-is-loading select { pointer-events: none; opacity: .62; }
 @keyframes qs-spin { to { transform: rotate(360deg); } }
@@ -128,3 +128,7 @@
   .qs-carousel-dot { flex: 0 0 auto; }
   .qs-carousel-connector { flex: 0 0 18px; }
 }
+.qs-model-card { min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fffdf7; }
+.qs-model-card > legend { padding: 0 5px; font-weight: 700; }
+.qs-model-card > .qs-parameter-field { padding: 8px 0; border: 0; border-radius: 0; background: transparent; }
+.qs-model-card > .qs-parameter-field + .qs-parameter-field { border-top: 1px solid var(--border); }

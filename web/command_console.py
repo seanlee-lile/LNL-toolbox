@@ -268,6 +268,8 @@ class Job:
 JOBS: dict[str, Job] = {}
 JOBS_LOCK = threading.Lock()
 REVIEW_FILES: dict[str, tempfile.TemporaryDirectory] = {}
+REVIEW_RUNS: dict[str, tuple[Path, str]] = {}
+REVIEW_RUNS_LOCK = threading.Lock()
 
 
 def _cleanup_review_file(path: str) -> None:
@@ -353,6 +355,30 @@ def _reconcile_job_process(job: Job) -> None:
             job.returncode = returncode
 
 
+def _web_run_directory(config: dict[str, Any], recipe_id: str = "", dataset_alias: str = "") -> Path:
+    from datetime import datetime
+    import re
+    from lnl_toolbox.catalog import _display_method
+
+    data = config.get("data")
+    dataset = dataset_alias or (data.get("name", "") if isinstance(data, dict) else "")
+    recipe = _web_recipe_catalog().get(recipe_id) if recipe_id else None
+    paper = next((item.id for item in _web_paper_specs()
+                  if any(entry.recipe_id == recipe_id for entry in item.configs)), "") if recipe else ""
+    if not paper:
+        execution = config.get("execution")
+        runner = execution.get("runner", "") if isinstance(execution, dict) else ""
+        paper = str(_display_method(config, runner) or getattr(recipe, "method", "") or recipe_id or "experiment")
+    dataset = dataset or getattr(recipe, "dataset", "") or "dataset"
+
+    def component(value: object, fallback: str) -> str:
+        return re.sub(r"[^\w-]+", "-", str(value)).strip("-_")[:60] or fallback
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    name = f"{component(paper, 'experiment')}_{timestamp}_{component(dataset, 'dataset')}"
+    return ROOT / "artifacts" / "web-runs" / name
+
+
 def _start_process(key: str, command: list[str], display_command: str) -> Job:
     child_env = os.environ.copy()
     # Windows Python processes may otherwise select the GBK console codec
@@ -377,7 +403,27 @@ def _start_process(key: str, command: list[str], display_command: str) -> Job:
         # A recipe's output_root can produce a runner-defined subdirectory.
         # Give Web-owned formal runs a unique explicit location instead, so
         # polling never guesses from the newest artifact directory.
-        web_output = ROOT / "artifacts" / "web-runs" / job.job_id
+        from lnl_toolbox.catalog import load_yaml
+
+        import yaml
+
+        config = {}
+        if context.config_path and context.config_path.is_file():
+            try:
+                config = load_yaml(context.config_path)
+            except (OSError, ValueError, yaml.YAMLError):
+                # Keep configuration errors on the CLI output path.
+                pass
+
+        def option(flag: str) -> str:
+            return command[command.index(flag) + 1] if flag in command and command.index(flag) + 1 < len(command) else ""
+
+        recipe_id = option("--recipe")
+        if not recipe_id and context.config_path and not context.config_path.is_file():
+            positional = context.config_path.name
+            if positional in _web_recipe_catalog():
+                recipe_id = positional
+        web_output = _web_run_directory(config, recipe_id, option("--data"))
         command = [*command, "--output-dir", str(web_output.relative_to(ROOT))]
         job.command = command
         job.display_command = f"{display_command} --output-dir {web_output.relative_to(ROOT)}"
@@ -1345,28 +1391,48 @@ def _quick_start_config(payload: dict[str, object], *, review: bool) -> dict[str
     run_id = uuid.uuid4().hex if review else str(payload.get("run_id") or uuid.uuid4().hex)
     if uuid.UUID(run_id).hex != run_id:
         raise ValueError("invalid run identifier")
-    run_dir = ROOT / "artifacts" / "web-runs" / run_id
-    locations = {"run_id": run_id, "output_dir": str(run_dir), "config_path": str(run_dir / "config.yaml")}
     if not review:
-        body.update(content=payload.get("content"), path=str(run_dir / "config.yaml"))
-        if payload.get("run_id") and isinstance(payload.get("content"), str):
-            body["expected_review_content"] = payload["content"]
-        return {**_save_config(body), **locations}
+        with REVIEW_RUNS_LOCK:
+            if payload.get("run_id"):
+                reviewed = REVIEW_RUNS.get(run_id)
+                if reviewed is None:
+                    raise ValueError("Review 已过期，请重新预演后再启动训练")
+                run_dir, reviewed_content = reviewed
+                if payload.get("content") != reviewed_content:
+                    raise ValueError("保存的配置与 Review 不一致；请重新审核后再启动训练")
+                body["expected_review_content"] = reviewed_content
+            else:
+                run_dir = _web_run_directory({}, str(body.get("recipe") or body.get("recipe_hint") or ""),
+                                             str(body.get("dataset_alias") or ""))
+            body.update(content=payload.get("content"), path=str(run_dir / "config.yaml"))
+            saved = _save_config(body)
+            REVIEW_RUNS.pop(run_id, None)
+            return {**saved, "run_id": run_id, "output_dir": str(run_dir), "config_path": str(run_dir / "config.yaml")}
     directory = tempfile.TemporaryDirectory(prefix="lnl-review-")
     path = str(Path(directory.name) / "config.yaml")
     try:
         saved = _save_config(body, for_review=True, destination=Path(path))
+        import yaml
+
+        config = yaml.safe_load(str(saved["content"]))
+        run_dir = _web_run_directory(config, str(body.get("recipe") or body.get("recipe_hint") or ""),
+                                     str(body.get("dataset_alias") or ""))
+        locations = {"run_id": run_id, "output_dir": str(run_dir), "config_path": str(run_dir / "config.yaml")}
     except Exception:
         directory.cleanup()
         raise
     with JOBS_LOCK:
         REVIEW_FILES[path] = directory
+    with REVIEW_RUNS_LOCK:
+        REVIEW_RUNS[run_id] = (run_dir, str(saved["content"]))
     # Clean abandoned requests too; an active CLI owns its file until exit.
     def expire() -> None:
         with JOBS_LOCK:
             active = any(path in job.command and not job.output_complete for job in JOBS.values())
         if not active:
             _cleanup_review_file(path)
+        with REVIEW_RUNS_LOCK:
+            REVIEW_RUNS.pop(run_id, None)
     timer = threading.Timer(600, expire)
     timer.daemon = True
     timer.start()

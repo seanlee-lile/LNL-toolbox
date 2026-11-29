@@ -196,6 +196,39 @@ def prepare_trusted_mentor_features(
     return feature_path
 
 
+def ensure_mentor_artifact(config: Mapping[str, Any], run_dir: Path, *, resuming: bool) -> Path:
+    """Prepare a teacher on demand and keep it with its student run."""
+    destination = run_dir / "mentor"
+    artifact = destination / "mentor_artifact.pt"
+    if resuming:
+        if not artifact.is_file():
+            raise FileNotFoundError(f"MentorNet resume requires the original teacher: {artifact}")
+        return artifact
+    destination.mkdir(parents=True, exist_ok=True)
+    from lnl_toolbox.runtime import resolve_device
+
+    teacher = {
+        "seed": int(config.get("seed", 1)),
+        "data": dict(config.get("data") or {}),
+        "noise": dict(config.get("noise") or {}),
+        "loader": dict(config.get("loader") or {}),
+        "student_trainer": {"trusted_size": 5000, "epochs": 5},
+        "student_optimizer": {"lr": 0.1},
+        "student_model": "auto",
+        "model": {"implementation": "official"},
+        "trainer": {"epochs": 20},
+        "optimizer": {"lr": 1e-3},
+        "device": str(resolve_device(str(config.get("trainer", {}).get("device", "cpu")))),
+    }
+    teacher["feature_data"] = str(prepare_trusted_mentor_features(teacher, destination))
+    train_mentor_artifact(teacher, artifact)
+    (destination / "provenance.json").write_text(
+        json.dumps({"teacher_seed": teacher["seed"], "feature_data": teacher["feature_data"]}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return artifact
+
+
 def train_mentor_artifact(
     config: Mapping[str, Any],
     output_path: str | Path,
