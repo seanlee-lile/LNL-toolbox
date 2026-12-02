@@ -241,11 +241,14 @@ class _mentornet_MentorNetTest(unittest.TestCase):
 
 class MentorTeacherPreparationRegressionTest(unittest.TestCase):
     def test_minimal_student_runs_with_automatic_teacher_and_effective_epoch_budget(self):
+        import json
         from tempfile import TemporaryDirectory
-        from unittest.mock import patch
 
         import yaml
+        from lnl_toolbox.data import DatasetRegistry, LocalDatasetCatalog
         from lnl_toolbox.data.cifar import CifarData
+        from lnl_toolbox.data.contracts import RawDatasetSplit, UnsupportedDatasetSplitError
+        from lnl_toolbox.training.data_service import DataService
         from lnl_toolbox.training.service import ExperimentService
 
         def corpus(split):
@@ -254,10 +257,25 @@ class MentorTeacherPreparationRegressionTest(unittest.TestCase):
             return CifarData(images, labels, tuple(map(str, range(10))), split, "cifar10")
 
         fixtures = {split: corpus(split) for split in ("train", "test")}
-        with TemporaryDirectory() as folder, patch(
-            "lnl_toolbox.data.sources.load_cifar10", side_effect=lambda root, split: fixtures[split]
-        ):
-            service = ExperimentService()
+        class CustomCifar:
+            name, aliases = "cifar10", ()
+
+            def validate(self, spec):
+                pass
+
+            def load(self, spec, split, *, seed):
+                if split not in fixtures:
+                    raise UnsupportedDatasetSplitError(split)
+                fixture = fixtures[split]
+                return RawDatasetSplit(
+                    fixture.images, fixture.labels, np.arange(len(fixture)), self.name, split, 10,
+                    clean_targets=fixture.labels, source="injected-mentor",
+                )
+
+        with TemporaryDirectory() as folder:
+            service = ExperimentService(DataService(
+                DatasetRegistry((CustomCifar(),)), LocalDatasetCatalog(Path(folder) / "datasets.json"),
+            ))
             config = {
                 "seed": 17, "execution": {"runner": "supervised"},
                 "data": {"name": "cifar10", "root": folder, "validation_size": 10, "augment": False},
@@ -271,6 +289,9 @@ class MentorTeacherPreparationRegressionTest(unittest.TestCase):
             run = service.run(config, Path(folder) / "student")
             artifact = run / "mentor" / "mentor_artifact.pt"
             self.assertTrue(artifact.is_file())
+            for directory in (run, run / "mentor"):
+                manifest = json.loads((directory / "data_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["splits"]["train"]["source"], "injected-mentor")
             resolved = yaml.safe_load((run / "resolved_config.yaml").read_text(encoding="utf-8"))
             self.assertEqual(resolved["pipeline"]["weight_provider"]["total_epochs"], 1)
             self.assertEqual(resolved["pipeline"]["weight_provider"]["artifact_path"], str(artifact))

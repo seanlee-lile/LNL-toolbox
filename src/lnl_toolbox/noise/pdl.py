@@ -7,12 +7,23 @@ import hashlib
 import json
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 
 import numpy as np
 
-from lnl_toolbox.training.snapshots import FeatureSnapshot
 from .estimators import PosteriorSnapshot
+
+
+class _FeatureSnapshot(Protocol):
+    """The NumPy portion of the training snapshot, without importing Torch."""
+
+    features: np.ndarray
+    global_indices: np.ndarray
+    dataset: str
+    split: str
+
+    @property
+    def snapshot_hash(self) -> str: ...
 
 
 def project_probability_simplex(values: np.ndarray) -> np.ndarray:
@@ -554,7 +565,7 @@ class PartTransitionEstimator:
 
     def estimate_from_shared_representation(
         self,
-        features: FeatureSnapshot,
+        features: _FeatureSnapshot,
         posteriors: PosteriorSnapshot,
         *,
         representation_parts: np.ndarray,
@@ -649,7 +660,7 @@ class PartTransitionEstimator:
             },
         )
 
-    def estimate(self, features: FeatureSnapshot, posteriors: PosteriorSnapshot) -> PartTransitionArtifact:
+    def estimate(self, features: _FeatureSnapshot, posteriors: PosteriorSnapshot) -> PartTransitionArtifact:
         parts, coefficients = fit_part_representation(
             features.features,
             self.num_parts,

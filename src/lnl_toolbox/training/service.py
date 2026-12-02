@@ -602,6 +602,20 @@ class ExperimentService:
         completed_noop: bool = True,
     ) -> Path:
         """Admit a formal execution using current data and prerequisite state."""
+        from lnl_toolbox.training.data_service import _bind_execution_data_service
+
+        with _bind_execution_data_service(self.data_service):
+            return self._run(config, output_dir, resume, recipe=recipe, completed_noop=completed_noop)
+
+    def _run(
+        self,
+        config: Mapping[str, Any],
+        output_dir: str | Path | None,
+        resume: str | Path | None,
+        *,
+        recipe: str | None,
+        completed_noop: bool,
+    ) -> Path:
         # Preserve the public dispatch contract even for otherwise incomplete
         # configurations: an unknown explicit method must fail as an unknown
         # method before schema validation reports missing dataset fields.

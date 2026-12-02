@@ -10,7 +10,7 @@ pinned environment for comparison, not another install interface.
 ## Execution and dependencies
 
 ```text
-CLI Expert / CLI Guided / optional Web
+Python ExperimentService / CLI Expert / CLI Guided / optional Web
     → catalog, shared parameters and application services
     → RunnerSpec and a method-owned training lifecycle
     → reusable contracts, adapters, models, objectives and evaluators
@@ -38,6 +38,13 @@ CLI Expert / CLI Guided / optional Web
   and tests. It is not a supported replacement for the formal runner path.
 
 ## Contracts to preserve
+
+The [Python guide](python-api.md#supported-api) lists the public library
+surface. Preserve those import paths and their documented behavior. A module
+being importable does not make its runner, private stage functions, or raw
+checkpoint/artifact schemas stable. Public Python runs use the same
+`ExperimentService` admission as the CLI; do not duplicate that path.
+Standalone Python components do not require that service or a UI.
 
 The [configuration reference](../configs/README.md) covers user-visible
 identity, split, manifest, artifact and Resume behavior. In the implementation:

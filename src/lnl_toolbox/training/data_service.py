@@ -2,17 +2,22 @@ from __future__ import annotations
 
 """Single data-preparation entry point shared by every experiment runner."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
 import random
+from threading import Lock, local
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from lnl_toolbox._optional import require_torch
+
+torch = require_torch()
+
 from PIL import Image
-import torch
 from torch.utils.data import DataLoader, Dataset
 
 from lnl_toolbox.data.cifar_n import add_cifar_n_sources
@@ -1976,12 +1981,41 @@ class DataService:
 
 
 DEFAULT_DATA_SERVICE = DataService()
+_execution_lock = Lock()
+_execution_data = local()
+
+
+@contextmanager
+def _bind_execution_data_service(service: DataService):
+    # Formal runners seed process-wide RNGs. Supporting overlapping sessions
+    # would require isolation beyond selecting the correct data service.
+    if not _execution_lock.acquire(blocking=False):
+        raise RuntimeError("Nested or concurrent experiment execution is not supported in one process")
+    try:
+        _execution_data.service = service
+        yield
+    finally:
+        del _execution_data.service
+        _execution_lock.release()
+
+
+def _execution_data_service() -> DataService:
+    service = getattr(_execution_data, "service", None)
+    if service is not None:
+        return service
+    if _execution_lock.locked():
+        raise RuntimeError("Experiment data preparation must run on the execution thread")
+    return DEFAULT_DATA_SERVICE
 
 
 def prepare_experiment_data(*args, **kwargs) -> PreparedData:
     """Compatibility entry used by all existing experiment runners."""
 
-    return DEFAULT_DATA_SERVICE.prepare_experiment_data(*args, **kwargs)
+    service = _execution_data_service()
+    registry = kwargs.get("registry")
+    if getattr(_execution_data, "service", None) is not None and registry is not None and registry is not service.registry:
+        raise ValueError("Experiment data preparation cannot override the bound registry")
+    return service.prepare_experiment_data(*args, **kwargs)
 
 
 def validate_data_config(
@@ -1991,7 +2025,7 @@ def validate_data_config(
     """Compatibility validation entry used by existing callers."""
 
     if registry is None:
-        return DEFAULT_DATA_SERVICE.validate_config(config)
+        return _execution_data_service().validate_config(config)
     return _validate_data_config(config, registry)
 
 

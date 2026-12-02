@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Mapping, Protocol, runtime_checkable
 
 import numpy as np
+from lnl_toolbox._optional import require_torch
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -77,7 +78,7 @@ class InstanceTransitionProvider(Protocol):
 
 
 try:
-    import torch
+    torch = require_torch()
     from torch import nn
 except ImportError:  # pragma: no cover - torch is optional for noise-only use
     torch = None  # type: ignore[assignment]
@@ -180,7 +181,7 @@ class TransitionArtifact:
         return digest.hexdigest()
 
     def as_tensor(self, *, device: Any = None, dtype: Any = None) -> "Tensor":
-        import torch
+        torch = require_torch()
 
         return torch.as_tensor(
             self.matrix.copy(),
@@ -251,7 +252,7 @@ class KnownTransition:
         return int(self.matrix.shape[0])
 
     def as_tensor(self, *, device: Any = None, dtype: Any = None) -> "Tensor":
-        import torch
+        torch = require_torch()
 
         return torch.as_tensor(
             self.matrix.copy(),

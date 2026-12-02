@@ -1,5 +1,9 @@
 """Generic per-batch sample-selection components."""
 
+from lnl_toolbox._optional import require_torch as _require_torch
+
+_require_torch()
+
 from .base import (
     SelectionInput,
     SelectionResult,

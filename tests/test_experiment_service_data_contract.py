@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -46,6 +48,140 @@ class _Adapter:
 
 
 class ExperimentServiceDataContractTests(unittest.TestCase):
+    @staticmethod
+    def _python_experiment(directory, name, source="injected", *, isolated=True):
+        from lnl_toolbox.data.sources import SyntheticAdapter
+
+        class Adapter(SyntheticAdapter):
+            def load(self, spec, split, *, seed):
+                return replace(super().load(spec, split, seed=seed), source=source)
+
+        data_service = DataService(
+            DatasetRegistry((Adapter(name),)) if isolated else None,
+            LocalDatasetCatalog(Path(directory) / "datasets.json"),
+        )
+        config = {
+            "kind": "experiment", "seed": 13, "execution": {"runner": "supervised"},
+            "data": {"name": name, "train_size": 12, "validation_size": 6,
+                     "test_size": 6, "dimension": 2, "num_classes": 2},
+            "noise": {"name": "clean"}, "model": {"name": "feature_mlp", "width": 3},
+            "loss": {"name": "ce"}, "loader": {"batch_size": 12, "num_workers": 0},
+            "trainer": {"epochs": 2, "device": "cpu"}, "optimizer": {"name": "sgd", "lr": 0.01},
+            "scheduler": {"name": "none"},
+        }
+        return ExperimentService(data_service=data_service), config
+
+    def assert_training_source(self, run, source):
+        manifest = json.loads((Path(run) / "data_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["splits"]["train"]["source"], source)
+
+    def test_injected_adapters_control_actual_runs_without_polluting_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("synthetic_api_custom", "synthetic_binary_2d"):
+                with self.subTest(name=name):
+                    service, config = self._python_experiment(root, name)
+                    target = root / name
+                    self.assertEqual(service.preflight(config).name, "supervised")
+                    self.assertFalse(target.exists())
+                    self.assert_training_source(service.run(config, target), "injected")
+            other, config = self._python_experiment(root, "synthetic_binary_2d", "other")
+            self.assert_training_source(other.run(config, root / "other"), "other")
+            default, config = self._python_experiment(root, "synthetic_binary_2d", isolated=False)
+            self.assert_training_source(default.run(config, root / "default"), "deterministic_generator")
+
+    def test_injected_service_survives_interruption_resume_and_sweep(self):
+        from lnl_toolbox.training import run_sweep
+        from lnl_toolbox.training.checkpoint import save_checkpoint
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            name = "synthetic_api_resume"
+            service, config = self._python_experiment(root, name)
+            run = root / "run"
+
+            def interrupt_after_checkpoint(path, *args, **kwargs):
+                save_checkpoint(path, *args, **kwargs)
+                if Path(path).name == "best.pt":
+                    raise RuntimeError("injected interruption")
+
+            with patch("lnl_toolbox.training.experiment.save_checkpoint", side_effect=interrupt_after_checkpoint):
+                with self.assertRaisesRegex(RuntimeError, "injected interruption"):
+                    service.run(config, run)
+            self.assertFalse((run / "final_metrics.json").exists())
+            self.assertTrue((run / "last.pt").is_file())
+            self.assert_training_source(run, "injected")
+            before = (run / "data_manifest.json").read_bytes()
+            different, _ = self._python_experiment(root, name, "different")
+            with self.assertRaisesRegex(ValueError, "identity|data_manifest"):
+                different.resume(run)
+            self.assertEqual((run / "data_manifest.json").read_bytes(), before)
+            self.assertEqual(service.resume(run), run)
+            result_bytes = (run / "final_metrics.json").read_bytes()
+            self.assertEqual(service.resume(run), run)
+            self.assertEqual((run / "final_metrics.json").read_bytes(), result_bytes)
+            self.assertEqual((run / "data_manifest.json").read_bytes(), before)
+
+            sweep = run_sweep(config, [13, 14], output_dir=root / "sweep", service=service)
+            self.assertEqual((sweep.completed, sweep.failed), (2, 0))
+            runs = list((root / "sweep" / "runs").iterdir())
+            self.assertEqual(len(runs), 2)
+            for member in runs:
+                self.assert_training_source(member, "injected")
+
+    def test_nested_and_concurrent_execution_reject_and_release_binding(self):
+        from lnl_toolbox.training.data_service import (
+            DEFAULT_DATA_SERVICE, _execution_data_service,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outer, config = self._python_experiment(root, "synthetic_api_outer")
+            inner, inner_config = self._python_experiment(root, "synthetic_api_inner")
+
+            def fail_during_execution(*args):
+                self.assertIs(_execution_data_service(), outer.data_service)
+                with self.assertRaisesRegex(RuntimeError, "Nested or concurrent"):
+                    inner.run(inner_config, root / "nested")
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    result = executor.submit(inner.run, inner_config, root / "parallel")
+                    with self.assertRaisesRegex(RuntimeError, "Nested or concurrent"):
+                        result.result(timeout=5)
+                    result = executor.submit(_execution_data_service)
+                    with self.assertRaisesRegex(RuntimeError, "execution thread"):
+                        result.result(timeout=5)
+                raise ValueError("runner failed")
+
+            with patch.object(RunnerSpec, "invoke", side_effect=fail_during_execution):
+                with self.assertRaisesRegex(ValueError, "runner failed"):
+                    outer.run(config, root / "outer")
+            self.assertIs(_execution_data_service(), DEFAULT_DATA_SERVICE)
+            self.assertFalse((root / "nested").exists())
+            self.assertFalse((root / "parallel").exists())
+            self.assert_training_source(inner.run(inner_config, root / "after"), "injected")
+
+    def test_dual_t_evidence_prepares_with_explicit_service(self):
+        from lnl_toolbox.training.dual_t_evidence_experiment import run_dual_t_evidence_experiment
+
+        class EvidencePrepared(Exception):
+            pass
+
+        class InspectPreparation(DataService):
+            def prepare_experiment_data(self, *args, **kwargs):
+                super().prepare_experiment_data(*args, **kwargs)
+                raise EvidencePrepared
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = InspectPreparation(
+                DatasetRegistry((_Adapter(),)), LocalDatasetCatalog(root / "datasets.json"),
+            )
+            config = load_recipe_config(recipe_by_id("cifar10-dual-t-evidence-smoke"))
+            config["data"].update(root=directory, validation_size=4, augment=False)
+            with self.assertRaises(EvidencePrepared):
+                run_dual_t_evidence_experiment(config, root / "evidence", data_service=service)
+            self.assert_training_source(root / "evidence", "fixture")
+
     def test_web_split_repartitions_the_original_pool_and_keeps_test_separate(self) -> None:
         from lnl_toolbox.data.contracts import DataRequirements, DataRole
         from lnl_toolbox.training.data_service import prepare_experiment_data

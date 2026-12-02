@@ -1,3 +1,7 @@
+from lnl_toolbox._optional import require_torch as _require_torch
+
+_require_torch()
+
 from .base import Algorithm, TrainState
 from .coteaching import (
     CoTeachingAlgorithm,

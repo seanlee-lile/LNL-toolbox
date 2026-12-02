@@ -41,7 +41,9 @@ from lnl_toolbox.training.experiment import (
     build_optimizer,
     build_scheduler,
 )
-from lnl_toolbox.training.data_service import PreparedData, prepare_experiment_data
+from lnl_toolbox.training.data_service import (
+    DEFAULT_DATA_SERVICE, DataService, PreparedData, _bind_execution_data_service, prepare_experiment_data,
+)
 from lnl_toolbox.training.noisy_labels import (
     checkpoint_noise_metadata,
     effective_subset_actual_rate,
@@ -264,9 +266,16 @@ def _require_fair_final_arms(
 def run_dual_t_evidence_experiment(
     config: dict[str, Any],
     output_dir: str | Path | None = None,
+    *,
+    data_service: DataService | None = None,
 ) -> Path:
     """Run one shared-posterior ordinary-T versus Dual-T evidence chain."""
+    service = DEFAULT_DATA_SERVICE if data_service is None else data_service
+    with _bind_execution_data_service(service):
+        return _run_evidence(config, output_dir)
 
+
+def _run_evidence(config: dict[str, Any], output_dir: str | Path | None) -> Path:
     config = deepcopy(config)
     method_config = DualTConfig.from_mapping(config)
     data_config = config["data"]
