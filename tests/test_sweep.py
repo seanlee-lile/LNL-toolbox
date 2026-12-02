@@ -24,7 +24,7 @@ from unittest.mock import patch
 from lnl_toolbox.training.results import discover_run_results, load_metric_history
 
 # --- merged from test_sweep.py ---
-from lnl_toolbox.training.sweep import plan_sweep, run_sweep, sweep_status
+from lnl_toolbox.training.sweep import _write_manifest, plan_sweep, run_sweep, sweep_status
 
 # --- merged from test_sweep.py ---
 class _sweep__Runner:
@@ -48,6 +48,33 @@ class _sweep__Service:
 
 # --- merged from test_sweep.py ---
 class _sweep_SweepTest(unittest.TestCase):
+
+    def test_manifest_atomic_replacement_retries_only_transient_windows_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sweep_manifest.json"
+            path.write_text('{"status":"old"}', encoding="utf-8")
+            original_replace = Path.replace
+            blocked = PermissionError("simulated Windows sharing violation")
+            blocked.winerror = 32
+            attempts = []
+
+            def replace(source, destination):
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"status": "old"})
+                attempts.append(source)
+                if len(attempts) == 1:
+                    raise blocked
+                return original_replace(source, destination)
+
+            with patch.object(Path, "replace", replace), patch("lnl_toolbox.training.sweep.sleep") as wait:
+                _write_manifest(path, {"status": "new"})
+                wait.assert_called_once()
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"status": "new"})
+            with patch.object(Path, "replace", side_effect=blocked), patch("lnl_toolbox.training.sweep.sleep") as wait:
+                with self.assertRaises(PermissionError):
+                    _write_manifest(path, {"status": "lost"})
+                self.assertEqual(wait.call_count, 5)
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"status": "new"})
 
     @staticmethod
     def _matrix_config() -> dict:

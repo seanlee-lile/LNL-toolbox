@@ -610,7 +610,8 @@ def find_project_root(config_path: Path | None = None, explicit: Path | None = N
 
 def resolve_config_paths(config: Mapping[str, Any], project_root: Path) -> dict[str, Any]:
     resolved = deepcopy(dict(config))
-    for section, key in (("data", "root"), ("data", "path"), ("noise", "manifest")):
+    for section, key in (("data", "root"), ("data", "path"), ("noise", "manifest"),
+                         ("cwd", "transition_artifact")):
         value = resolved.get(section)
         if isinstance(value, Mapping) and value.get(key):
             updated = dict(value)
@@ -784,7 +785,12 @@ def _validate_dedicated_runner(config: Mapping[str, Any], runner: str) -> None:
                 for key in ("model", "optimizer", "scheduler"):
                     if not isinstance(stage.get(key), Mapping):
                         raise ValueError(f"CWD transition_stage requires a {key} mapping")
-                if float(stage.get("lambda_volume", -1)) < 0:
+                for key in ("optimizer", "scheduler"):
+                    for head in ("classifier", "transition"):
+                        if not isinstance(stage[key].get(head), Mapping):
+                            raise ValueError(f"CWD transition_stage requires a {key}.{head} mapping")
+                volume = float(stage.get("lambda_volume", -1))
+                if not math.isfinite(volume) or volume < 0:
                     raise ValueError("CWD transition_stage requires non-negative lambda_volume")
         else:
             data = _require_mapping(config, "data")

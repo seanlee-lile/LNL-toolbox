@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from itertools import product
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import sleep
 from typing import Any, Mapping, Sequence
 
 from lnl_toolbox.core.config_overrides import apply_override
@@ -159,9 +161,22 @@ def plan_sweep(
 
 
 def _write_manifest(path: Path, value: Mapping[str, Any]) -> None:
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        temporary.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
+        for attempt in range(6):
+            try:
+                temporary.replace(path)
+                break
+            except PermissionError as exc:
+                # A Windows reader or scanner may briefly deny atomic replacement.
+                # Keep the previous manifest intact and propagate persistent errors.
+                if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
+                    raise
+                sleep(0.02 * 2**attempt)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _new_manifest(plan: SweepPlan) -> dict[str, Any]:

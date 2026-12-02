@@ -23,6 +23,7 @@ from lnl_toolbox.models.cifar_resnet import cifar_resnet34
 from lnl_toolbox.models.feature_output import forward_with_features
 from lnl_toolbox.models.feature_output import FeatureOutput
 from lnl_toolbox.models.tiny_cnn import TinyCNN
+from lnl_toolbox.noise.transition import validate_transition_matrix
 from lnl_toolbox.runtime import resolve_device, seed_everything
 from lnl_toolbox.training.checkpoint import (
     atomic_save,
@@ -204,7 +205,7 @@ def _estimate_cwd_transition(prepared, config, run_dir, device, *, publish_last=
         key = "selected_matrix" if select_validation else "matrix"
         if saved.get(key) is None:
             raise ValueError("CWD internal transition has no valid selected matrix")
-        return np.asarray(saved[key], dtype=np.float64).copy()
+        return validate_transition_matrix(saved[key], prepared.num_classes)
 
     # Keep CWD's model/dropout RNG independent of the auxiliary lifecycle.
     outer_rng = capture_rng_state()
@@ -367,6 +368,18 @@ def _estimate_cwd_transition(prepared, config, run_dir, device, *, publish_last=
         restore_rng_state(outer_rng)
 
 
+def load_cwd_transition_artifact(path: str | Path, num_classes: int):
+    from lnl_toolbox.algorithms.volminnet.artifacts import VolMinTransitionArtifact
+
+    artifact = VolMinTransitionArtifact.load(Path(path).expanduser())
+    if (artifact.metadata["convention"] != "clean_to_noisy_row"
+            or artifact.metadata["normalization_axis"] != "row"):
+        raise ValueError("CWD external transition must map clean classes to noisy classes by row")
+    if artifact.matrix.shape != (num_classes, num_classes):
+        raise ValueError(f"CWD learned transition class count mismatch: expected {num_classes} classes")
+    return artifact
+
+
 def run_cwd_experiment(
     config: dict[str, Any],
     output_dir: str | Path | None = None,
@@ -394,9 +407,14 @@ def run_cwd_experiment(
     )
     run_dir.mkdir(parents=True, exist_ok=True)
     if resume is None and "transition_stage" in config["cwd"]:
-        (run_dir / "resolved_config.yaml").write_text(
-            yaml.safe_dump(config, sort_keys=False), encoding="utf-8"
-        )
+        message = f"CWD output already exists in {run_dir}; use a new run directory or resume"
+        if any((run_dir / name).exists() for name in ("cwd_transition.pt", "last.pt", "final_metrics.json")):
+            raise FileExistsError(message)
+        try:
+            with (run_dir / "resolved_config.yaml").open("x", encoding="utf-8") as handle:
+                yaml.safe_dump(config, handle, sort_keys=False)
+        except FileExistsError as exc:
+            raise FileExistsError(message) from exc
     checkpoint = None if resume is None else read_checkpoint(resume, "cpu")
     transition_resume = checkpoint is not None and checkpoint.get("phase") == "cwd_transition"
     if transition_resume and not (run_dir / "cwd_transition.pt").is_file():
@@ -510,13 +528,15 @@ def run_cwd_experiment(
             encoding="utf-8",
         )
     elif multiclass:
-        from lnl_toolbox.algorithms.volminnet.artifacts import VolMinTransitionArtifact
-        transition_path = Path(config["cwd"]["transition_artifact"])
-        learned = VolMinTransitionArtifact.load(transition_path)
+        transition_path = Path(config["cwd"]["transition_artifact"]).expanduser()
+        learned = load_cwd_transition_artifact(transition_path, prepared.num_classes)
         transition = learned.matrix
-        if transition.shape != (prepared.num_classes, prepared.num_classes):
-            raise ValueError("CWD learned transition class count mismatch")
-        (run_dir / "transition-source.json").write_text(json.dumps({"path": str(transition_path), "artifact_hash": learned.artifact_hash, "source": "same-cohort VolMin learned matrix; no oracle transition"}, indent=2))
+        source_path = run_dir / "transition-source.json"
+        if checkpoint is not None and source_path.is_file():
+            recorded = json.loads(source_path.read_text(encoding="utf-8"))
+            if recorded.get("artifact_hash") != learned.artifact_hash:
+                raise ValueError("CWD resume external transition artifact identity mismatch")
+        source_path.write_text(json.dumps({"path": str(transition_path), "artifact_hash": learned.artifact_hash, "source": "same-cohort VolMin learned matrix; no oracle transition"}, indent=2), encoding="utf-8")
     pinv_rcond = config.get("cwd", {}).get("pinv_rcond")
     if pinv_rcond is None and "ridge" in config.get("cwd", {}):
         # Backward-compatible parsing for old smoke configurations.  The

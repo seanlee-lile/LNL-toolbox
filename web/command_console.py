@@ -1328,7 +1328,6 @@ def _save_config(payload: object, *, for_review: bool = False, destination: Path
     parsed = prepare_parameter_draft(
         source_config, source_method=source_method, recipe_id=recipe_id,
         patches=patches, content=content, for_review=for_review,
-        repartition_validation=payload.get("repartition_validation") is True,
         acknowledge_paper_impact=payload.get("acknowledge_paper_impact") is True,
         dataset_profile=_editor_dataset_profile(payload.get("dataset_alias")),
     )
@@ -1387,7 +1386,6 @@ def _save_config(payload: object, *, for_review: bool = False, destination: Path
 def _quick_start_config(payload: dict[str, object], *, review: bool) -> dict[str, object]:
     body = {key: payload.get(key) for key in ("recipe", "source_path", "recipe_hint", "patches", "dataset_alias")}
     body["acknowledge_paper_impact"] = not review and payload.get("acknowledge_paper_impact") is True
-    body["repartition_validation"] = review and payload.get("repartition_validation") is True
     run_id = uuid.uuid4().hex if review else str(payload.get("run_id") or uuid.uuid4().hex)
     if uuid.UUID(run_id).hex != run_id:
         raise ValueError("invalid run identifier")

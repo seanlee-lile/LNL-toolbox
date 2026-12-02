@@ -140,11 +140,15 @@ class _data_adapters_DataAdapterFixtureTest(unittest.TestCase):
             (root / "clean_test_key_list.txt").write_text("test.jpg", encoding="utf-8")
             (root / "noisy_label_kv.txt").write_text("a.jpg 1\nb.jpg 2\nc.jpg 3", encoding="utf-8")
             (root / "clean_label_kv.txt").write_text("clean.jpg 4\ntest.jpg 5", encoding="utf-8")
-            (root / "clean_train_key_list.txt").write_text("clean.jpg", encoding="utf-8")
             (root / "heldout.txt").write_text("./b.jpg", encoding="utf-8")
             adapter = Clothing1MAdapter()
             with self.assertRaises(UnsupportedDatasetSplitError):
                 adapter.load(DataSpec("clothing1m", root=root), "clean_train", seed=1)
+            (root / "clean_train_key_list.txt").write_text("clean.jpg", encoding="utf-8")
+            # An explicit adapter request can read the installed native split;
+            # its presence still must not inject clean samples into noisy training.
+            native = adapter.load(DataSpec("clothing1m", root=root), "clean_train", seed=1)
+            self.assertEqual(native.observed_targets.tolist(), [4])
             opted_in = DataSpec("clothing1m", root=root, options={"clean_train_manifest": "clean_train_key_list.txt"})
             self.assertEqual(adapter.load(opted_in, "clean_train", seed=1).observed_targets.tolist(), [4])
             config = {"execution": {"runner": "instance_transition"},

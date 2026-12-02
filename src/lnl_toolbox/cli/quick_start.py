@@ -182,7 +182,7 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False,
                     step = 4 if edit_interactively(draft) else 2
                     continue
                 write("4/5 Draft fields: " + ", ".join(draft.fields))
-                command = read("path=value, split training_pool, split preserve, undo, back, q, or Enter to review: ").strip()
+                command = read("path=value, undo, back, q, or Enter to review: ").strip()
                 if command == "q":
                     return 0
                 if command == "back":
@@ -190,9 +190,6 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False,
                     continue
                 if command == "undo":
                     draft.undo()
-                    continue
-                if command in {"split training_pool", "split preserve"}:
-                    draft.select_validation_pool(command == "split training_pool")
                     continue
                 if command:
                     path, separator, value = command.partition("=")
@@ -206,7 +203,7 @@ def start(*, service=None, read=None, write=print, dispatch=None, dry_run=False,
                 with TemporaryDirectory(prefix="lnl-start-") as directory:
                     command_argv = argv
                     seed_changed = guided and noise.seed != draft.config.get("seed")
-                    if draft.argv or draft.repartition_validation or seed_changed:
+                    if draft.argv or seed_changed:
                         import yaml
                         from lnl_toolbox.parameters import draft_review_details
 

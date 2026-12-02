@@ -264,7 +264,7 @@ const context = {window:{setTimeout(fn){fn();}, confirm(){return confirmPaper;}}
   const body = options ? JSON.parse(options.body) : null;
   calls.push([url,body]);
   if (url.endsWith('review-config')) { savedPatches = body.patches; return {ok:true,json:async()=>({path:'review.yaml',content:'checked snapshot',run_id:'planned',output_dir:'artifacts/web-runs/planned',config_path:'artifacts/web-runs/planned/config.yaml',
-    review_details:{validation_before:{source:'native'},validation_after:{source:body.repartition_validation?'training_pool':'native'},
+    review_details:{validation_before:{source:'native'},validation_after:{source:'native'},
       requires_paper_ack:true,paper_changes:[{path:'loss.q',changed_from:0.7,value:0.6}]}})}; }
   if (url.endsWith('training-config')) {
     if (body.content!=='checked snapshot' || body.run_id!=='planned' || body.acknowledge_paper_impact!==true) throw Error('training snapshot changed');
@@ -287,7 +287,10 @@ p.setContext({setRequest(request,command){submitted=command;},execute(){executed
 s.dataset={alias:'test'}; s.noise={dataset_state:'clean'}; s.methods=[{paper_id:'p'}];
 s.selectedPaperId='p'; s.plan={plan_id:'plan',paper_id:'p',status:'ready',method:'GCE',
   recipe_id:'recipe', command:'lnl run --recipe recipe',dry_run_command:'lnl run --recipe recipe --dry-run'};
-s.planSchema={fields:[{path:'optimizer.lr',value:0.01,kind:'number',editable:true,visible:true}]};
+s.planSchema={fields:[
+  {path:'optimizer.lr',value:0.01,kind:'number',editable:true,visible:true},
+  {path:'loss.q',value:0.7,kind:'number',editable:true,visible:true},
+]};
 s.currentStep=4;
 (async()=>{
   if (p.quickStartSteps().length!==5) throw Error('expected five steps');
@@ -300,7 +303,7 @@ s.currentStep=4;
   if (s.review.phase!=='error' || !p.renderReview().includes('invalid config for trainer.epochs') ||
       calls.filter(x=>x[0]==='/api/run').length!==1 || savedPatches[0].value!=='非法 invalid')
     throw Error('validation failed to return all CLI errors or dry-run ran after failure');
-  failValidation=false; s.parameterDraft={_repartitionValidation:true}; calls=[];
+  failValidation=false; s.parameterDraft={'loss.q':0.6}; calls=[];
   const before=context.window.__renders;
   await p.reviewPlan();
   if (s.review.phase!=='ready' || executed!==0 || calls.filter(x=>x[0]==='/api/run').length!==1)
@@ -309,8 +312,8 @@ s.currentStep=4;
       !calls.find(x=>x[0]==='/api/run')[1].command.includes('--output-dir "artifacts/web-runs/planned"'))
     throw Error('planned training locations missing');
   if (context.window.__renders-before!==1) throw Error('polling rebuilds Quick Start');
-  if (!p.renderReview().includes('training_pool') || !p.renderReview().includes('loss.q'))
-    throw Error('split and paper changes are not visible in Review');
+  if (!p.renderReview().includes('loss.q') || !savedPatches.some(patch=>patch.path==='loss.q' && patch.value===0.6))
+    throw Error('paper changes are not visible in Review');
   await p.executePlan();
   if (calls.some(x=>x[0].endsWith('training-config'))) throw Error('saved before confirmation');
   confirmPaper=true;

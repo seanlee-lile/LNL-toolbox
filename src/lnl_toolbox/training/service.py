@@ -232,6 +232,20 @@ class ExperimentService:
         }
         missing_inputs = []
         incompatible_config = []
+        if runner.name == "cwd":
+            cwd = config.get("cwd") or {}
+            if str(cwd.get("variant", "")).lower() == "multiclass" and cwd.get("transition_artifact"):
+                from lnl_toolbox.training.cwd_experiment import load_cwd_transition_artifact
+
+                path = cwd["transition_artifact"]
+                try:
+                    load_cwd_transition_artifact(path, capabilities.num_classes)
+                except (OSError, ValueError, KeyError) as exc:
+                    incompatible_config.append(CompatibilityReason(
+                        "invalid_cwd_transition_artifact",
+                        f"cwd.transition_artifact ({path}): {exc}",
+                        "algorithm_requirement",
+                    ))
         for required in requirements.required_config_inputs:
             if (
                 required.code == "requires_noisy_training_labels"
@@ -612,9 +626,14 @@ class ExperimentService:
         final_path = expected_root / "final_metrics.json" if expected_root else None
         before_final = final_path.read_bytes() if final_path and final_path.is_file() else None
         provider = (candidate.get("pipeline") or {}).get("weight_provider") or {}
+        is_mentor = isinstance(provider, Mapping) and str(provider.get("name", "")).lower() == "mentornet"
+        if is_mentor and "total_epochs" not in provider:
+            # A minimal Student config need not duplicate its epoch budget.
+            # Never override an explicitly configured paper schedule.
+            provider = {**provider, "total_epochs": int(candidate["trainer"]["epochs"])}
+            candidate["pipeline"]["weight_provider"] = provider
         if (
-            isinstance(provider, Mapping)
-            and str(provider.get("name", "")).lower() == "mentornet"
+            is_mentor
             and not provider.get("artifact_path")
             and can_prepare_mentor_teacher(candidate)
         ):

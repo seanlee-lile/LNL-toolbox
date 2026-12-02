@@ -38,9 +38,12 @@ The historical acquisition manifest is not the runtime Paper catalog.
 - [VolMinNet](volminnet/reproduction.md) — joint classifier/transition and positive determinant contract.
 
 **MentorNet:** the offline producer prepares features, then trains a
-MentorArtifact; the Student run consumes a compatible artifact. It does not
-implicitly launch a producer. Use `lnl mentor status --recipe <student-id>`
-and the help for `lnl mentor prepare` and `lnl mentor train`. Distinguish a
+MentorArtifact; the Student consumes a compatible artifact. An eligible
+configuration with noisy observations and clean training labels can prepare
+a Teacher inside its own run directory if no artifact path is specified.
+An explicit artifact remains supported. Use `lnl mentor status --recipe
+<student-id>` and the help for `lnl mentor prepare` and `lnl mentor train`.
+Distinguish a
 source checkpoint, a prepared feature artifact, and the trained mentor artifact;
 neither cross-domain use nor interchange between artifact formats is guaranteed.
 The consumer verifies source and artifact identity. New MentorArtifacts use

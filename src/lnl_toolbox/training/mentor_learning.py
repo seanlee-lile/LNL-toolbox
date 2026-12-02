@@ -204,7 +204,12 @@ def ensure_mentor_artifact(config: Mapping[str, Any], run_dir: Path, *, resuming
         if not artifact.is_file():
             raise FileNotFoundError(f"MentorNet resume requires the original teacher: {artifact}")
         return artifact
-    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.mkdir(parents=True)
+    except FileExistsError as exc:
+        raise FileExistsError(
+            f"MentorNet teacher output already exists: {destination}; use a new run directory or resume the original run"
+        ) from exc
     from lnl_toolbox.runtime import resolve_device
 
     teacher = {

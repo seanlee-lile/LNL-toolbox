@@ -290,7 +290,6 @@
   }
   function confirmConfigurationChange() {
     const changed = Object.keys(state.methodInputs || {}).length > 0
-      || state.parameterDraft._repartitionValidation === true
       || (!state.planSchema?.fields?.length && Object.keys(state.parameterDraft).length > 0)
       || parameterPatches(true).some(function (patch) {
       const field = state.planSchema?.fields?.find(function (item) { return item.path === patch.path; });
@@ -667,7 +666,7 @@
 
   function splitAllocationText() {
     const policy = state.planSchema?.validation_policy;
-    if (policy && policy.source !== "training_pool" && !state.parameterDraft._repartitionValidation) {
+    if (policy && policy.source !== "training_pool") {
       return "保留当前方案的验证划分（" + policy.source + "）；这里不按训练池估算样本归属。";
     }
     const total = Number(state.dataset?.training_pool_size ?? state.dataset?.train_size);
@@ -956,10 +955,7 @@
     const inputSpec = state.planSchema.input_spec_suggestions;
     const suggestions = inputSpec && Object.keys(inputSpec).length
       ? '<p class="helper">Dataset input suggestions (not applied): ' + esc(JSON.stringify(inputSpec)) + '</p>' : '';
-    const splitChoice = ["fold", "noisy validation manifest"].includes(state.planSchema.validation_policy?.source) ? "" :
-      '<label class="helper"><input type="checkbox" id="qs-repartition-validation"' +
-      (state.parameterDraft._repartitionValidation ? ' checked' : '') + '> 从原训练池重新划分验证集（不选择则保留当前方案的划分）</label>';
-    return '<div class="qs-parameter-panel">' + suggestions + splitChoice + timeline + schedulePlan + '<h4>可修改的训练参数</h4><p class="helper" data-qs-split-summary>' + esc(splitAllocationText()) + '</p><div class="qs-parameter-grid">' + defaults.map(renderCard).join("") + '</div>' +
+    return '<div class="qs-parameter-panel">' + suggestions + timeline + schedulePlan + '<h4>可修改的训练参数</h4><p class="helper" data-qs-split-summary>' + esc(splitAllocationText()) + '</p><div class="qs-parameter-grid">' + defaults.map(renderCard).join("") + '</div>' +
       (advanced.length ? '<details class="qs-parameter-advanced"><summary>高级参数（' + advanced.length + '）</summary><div class="qs-parameter-grid">' + advanced.map(renderCard).join("") + '</div></details>' : '') +
       (restricted.length ? '<details class="qs-parameter-advanced"><summary>禁止在 Web 修改的专属参数（' + restricted.length + '）</summary><p class="helper">这些值由配置契约固定；此处仅供查看。</p><div class="qs-parameter-grid">' + restricted.map(renderCard).join("") + '</div></details>' : '') +
       (changed ? '<p class="qs-feedback qs-warning">参数已修改，仅写入本次配置；不会改动论文原始 YAML。开始前会验证这份配置。</p>' : '') + '</div>';
@@ -1080,11 +1076,6 @@
     document.getElementById("qs-methods-panel")?.addEventListener("toggle", function () { state.methodListExpanded = this.open; });
     document.getElementById("qs-prev")?.addEventListener("click", function () { state.currentStep = Math.max(0, state.currentStep - 1); render(); });
     document.getElementById("qs-next")?.addEventListener("click", advanceQuickStart);
-    document.getElementById("qs-repartition-validation")?.addEventListener("change", function () {
-      if (this.checked) state.parameterDraft._repartitionValidation = true;
-      else delete state.parameterDraft._repartitionValidation;
-      render();
-    });
     panel.querySelectorAll(".qs-carousel-dot").forEach(function (button) { button.addEventListener("click", function () { const target = Number(this.dataset.qsStep); if (!this.disabled) { state.currentStep = target; if (quickStartSteps()[target].id === "review") reviewPlan(); else render(); } }); });
     panel.querySelectorAll(".qs-method-card").forEach(function (button) { button.addEventListener("click", function () { const item = state.methods.find(function (entry) { return entry.paper_id === button.dataset.paper; }); if (!item || !["ready", "needs_input"].includes(item.status) || state.selectedPaperId === this.dataset.paper || !confirmConfigurationChange()) return; state.selectedPaperId = this.dataset.paper; state.methodInputs = {}; state.plan = null; state.review = null; state.planSchema = null; state.parameterDraft = {}; state.segmentedPaths = {}; state.scheduleStash = {}; state.methodListExpanded = false; render(); buildPlan(); }); });
     panel.querySelectorAll(".qs-required-input").forEach(function (input) { input.addEventListener("input", function () { state.methodInputs[this.dataset.inputKey] = this.value; }); });
@@ -1389,7 +1380,7 @@
       const selected = state.methods.find(function (item) { return item.paper_id === plan.paper_id; });
       const source = plan.recipe_id ? {recipe:plan.recipe_id} : {source_path:plan.generated_config_path, recipe_hint:selected?.recipe_id || ""};
       const saved = await jsonRequest("/api/quick-start/review-config", {...source, patches,
-        dataset_alias:state.dataset.alias, repartition_validation:state.parameterDraft._repartitionValidation === true});
+        dataset_alias:state.dataset.alias});
       if (!current()) return;
       state.review.locations = "本次训练保存位置（开始训练时创建）\n运行目录：" + saved.output_dir + "\n配置文件：" + saved.config_path + "\n训练日志、指标与模型权重保存在同一运行目录。";
       updateReview();

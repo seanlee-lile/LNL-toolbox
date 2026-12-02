@@ -55,8 +55,9 @@ VolMin is not a required predecessor of VolMinNet.
 - Clothing1M preserves native splits by default. Custom YAML may explicitly
   use `data.noisy_validation_manifest` (keys from the original noisy train
   list) or `data.clean_train_manifest` (separate clean-train role). These paths
-  are relative to `data.root`; the clean-train list is not automatically pooled
-  into training.
+  are relative to `data.root`. An explicit adapter request for the clean-train
+  split can also use the installed native key list; neither source is
+  automatically pooled into ordinary training.
 
 ## Methods and external resources
 

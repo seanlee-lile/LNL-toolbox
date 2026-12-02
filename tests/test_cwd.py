@@ -283,6 +283,7 @@ class _cwd_training_CWDTrainingTest(unittest.TestCase):
     def test_interrupted_fold_resumes_same_plan_without_validation_metrics(self) -> None:
         import json
         from lnl_toolbox.algorithms.volminnet.artifacts import VolMinTransitionArtifact
+        from lnl_toolbox.training.cwd_experiment import load_cwd_transition_artifact
         from lnl_toolbox.training.checkpoint import atomic_save as save
         train = _cwd_training__cifar('train', 6)
         test = _cwd_training__cifar('test', 2)
@@ -305,6 +306,16 @@ class _cwd_training_CWDTrainingTest(unittest.TestCase):
             )
             transition_path = root / 'transition.npz'
             transition.save(transition_path)
+            with self.assertRaisesRegex(ValueError, 'class count mismatch'):
+                load_cwd_transition_artifact(transition_path, 3)
+            mislabeled = VolMinTransitionArtifact(
+                raw_off_diagonal=transition.raw_off_diagonal, matrix=transition.matrix,
+                metadata={**transition.metadata, 'convention': 'noisy_to_clean_row'},
+            )
+            mislabeled.save(transition_path)
+            with self.assertRaisesRegex(ValueError, 'map clean classes to noisy classes'):
+                load_cwd_transition_artifact(transition_path, 2)
+            transition.save(transition_path)
             config['cwd']['transition_artifact'] = str(transition_path)
             uninterrupted = run_cwd_experiment(config, root/'complete')
 
@@ -318,6 +329,15 @@ class _cwd_training_CWDTrainingTest(unittest.TestCase):
             checkpoint = root/'interrupted'/'last.pt'
             before = torch.load(checkpoint, weights_only=False)
             self.assertEqual(before['completed_epoch'], 0)
+            replacement = VolMinTransitionArtifact(
+                raw_off_diagonal=transition.raw_off_diagonal,
+                matrix=np.array([[0.8, 0.2], [0.2, 0.8]]),
+                metadata=transition.metadata,
+            )
+            replacement.save(transition_path)
+            with self.assertRaisesRegex(ValueError, 'external transition artifact identity mismatch'):
+                run_cwd_experiment(config, resume=checkpoint)
+            transition.save(transition_path)
             run_cwd_experiment(config, resume=checkpoint)
             resumed = torch.load(checkpoint, weights_only=False)
             complete = torch.load(uninterrupted/'last.pt', weights_only=False)
@@ -461,6 +481,7 @@ class CWDAdamBeta1ScheduleTest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from lnl_toolbox.data import DataRole
+        from lnl_toolbox.noise.manifest import NoiseManifest
         from lnl_toolbox.training.checkpoint import atomic_save, capture_rng_state
 
         model = nn.Linear(1, 1, bias=False)
@@ -474,9 +495,14 @@ class CWDAdamBeta1ScheduleTest(unittest.TestCase):
         }
         loaders = {role: SimpleNamespace(generator=torch.Generator().manual_seed(7))
                    for role in (DataRole.TRAIN, DataRole.TRAIN_EVAL, DataRole.TEST)}
+        manifest = NoiseManifest(
+            'mocked_binary', 'class_conditional', 7, .5,
+            np.array([0, 1]), np.array([1, 1]), num_classes=2,
+        )
         prepared = SimpleNamespace(
-            loader_config={}, num_classes=2, manifest=SimpleNamespace(mapping_hash='fixture', metadata={}),
-            manifest_path=Path('unused.npz'), available_roles=set(), dataset='mocked_binary',
+            loader_config={}, num_classes=2, manifest=manifest,
+            available_roles=set(), dataset='mocked_binary',
+            state_dict=lambda: {'data_fingerprint': 'cwd-beta1-fixture'},
             loader=lambda role, **kwargs: loaders[role],
         )
         snapshot, artifact = Mock(), Mock()
@@ -495,10 +521,12 @@ class CWDAdamBeta1ScheduleTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / 'last.pt'
+            prepared.manifest_path = Path(directory) / 'noise_manifest.npz'
+            manifest.save(prepared.manifest_path)
             atomic_save({
                 'config': config, 'model': model.state_dict(), 'optimizer': optimizer.state_dict(),
                 'completed_epoch': 78, 'metrics': [], 'rng_state': capture_rng_state(),
-                'noise_mapping_hash': 'fixture',
+                'noise_mapping_hash': manifest.mapping_hash,
                 'loader_rng_state': {name: loaders[role].generator.get_state() for name, role in (
                     ('train', DataRole.TRAIN), ('snapshot', DataRole.TRAIN_EVAL), ('test', DataRole.TEST))},
             }, checkpoint)
@@ -526,6 +554,7 @@ class CWDAdamBeta1ScheduleTest(unittest.TestCase):
             self.assertIsNot(observed[1][0], observed[2][0])
             payload = torch.load(checkpoint, weights_only=False)
             self.assertEqual(payload['optimizer']['param_groups'][0]['betas'], (.1, .999))
+            self.assertEqual(payload['data'], {'data_fingerprint': 'cwd-beta1-fixture'})
             self.assertEqual([row['adam_beta1'] for row in payload['metrics']], [.9, .1, .1])
             rows = [json.loads(line) for line in (Path(directory) / 'metrics.jsonl').read_text().splitlines()]
             self.assertEqual([row['adam_beta1'] for row in rows], [.9, .1, .1])
@@ -571,3 +600,7 @@ class CWDInternalTransitionRegressionTest(__import__("unittest").TestCase):
                 self.assertEqual(len(split["train"])+len(split["noisy_validation"]),9)
             with patch.object(VolMinNetAlgorithm,"train_batch",side_effect=AssertionError("retrained")):
                 np.testing.assert_array_equal(result,_estimate_cwd_transition(prepared,cfg,out,torch.device("cpu")))
+            saved["selected_matrix"] = np.eye(2)
+            torch.save(saved, out/"cwd_transition.pt")
+            with self.assertRaisesRegex(ValueError, "transition_matrix must have shape"):
+                _estimate_cwd_transition(prepared, cfg, out, torch.device("cpu"))

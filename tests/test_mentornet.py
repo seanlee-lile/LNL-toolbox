@@ -240,6 +240,46 @@ class _mentornet_MentorNetTest(unittest.TestCase):
             self.assertTrue(binary_cross_entropy.called)
 
 class MentorTeacherPreparationRegressionTest(unittest.TestCase):
+    def test_minimal_student_runs_with_automatic_teacher_and_effective_epoch_budget(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        import yaml
+        from lnl_toolbox.data.cifar import CifarData
+        from lnl_toolbox.training.service import ExperimentService
+
+        def corpus(split):
+            labels = np.tile(np.arange(10), 5 if split == "train" else 2)
+            images = np.random.default_rng(13).integers(0, 256, (labels.size, 32, 32, 3), dtype=np.uint8)
+            return CifarData(images, labels, tuple(map(str, range(10))), split, "cifar10")
+
+        fixtures = {split: corpus(split) for split in ("train", "test")}
+        with TemporaryDirectory() as folder, patch(
+            "lnl_toolbox.data.sources.load_cifar10", side_effect=lambda root, split: fixtures[split]
+        ):
+            service = ExperimentService()
+            config = {
+                "seed": 17, "execution": {"runner": "supervised"},
+                "data": {"name": "cifar10", "root": folder, "validation_size": 10, "augment": False},
+                "noise": {"name": "symmetric", "rate": 0.2, "seed": 17},
+                "model": {"name": "tiny_cnn", "width": 2}, "loss": {"name": "ce"},
+                "loader": {"batch_size": 64, "num_workers": 0},
+                "trainer": {"epochs": 1, "device": "cpu"},
+                "optimizer": {"name": "adam", "lr": 0.001}, "scheduler": {"name": "none"},
+                "pipeline": {"weight_provider": {"name": "mentornet"}},
+            }
+            run = service.run(config, Path(folder) / "student")
+            artifact = run / "mentor" / "mentor_artifact.pt"
+            self.assertTrue(artifact.is_file())
+            resolved = yaml.safe_load((run / "resolved_config.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(resolved["pipeline"]["weight_provider"]["total_epochs"], 1)
+            self.assertEqual(resolved["pipeline"]["weight_provider"]["artifact_path"], str(artifact))
+            result = run / "final_metrics.json"
+            before = result.read_bytes()
+            self.assertEqual(service.resume(run), run)
+            self.assertEqual(result.read_bytes(), before)
+            self.assertNotIn("total_epochs", config["pipeline"]["weight_provider"])
+
     def test_teacher_is_prepared_once_and_reused_on_resume(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -260,5 +300,8 @@ class MentorTeacherPreparationRegressionTest(unittest.TestCase):
             ) as train:
                 first = ensure_mentor_artifact({"seed": 23}, root, resuming=False)
                 self.assertEqual(first, ensure_mentor_artifact({"seed": 23}, root, resuming=True))
+                with self.assertRaisesRegex(FileExistsError, "teacher output already exists"):
+                    ensure_mentor_artifact({"seed": 24}, root, resuming=False)
+                self.assertTrue(first.is_file())
                 prepare.assert_called_once()
                 train.assert_called_once()

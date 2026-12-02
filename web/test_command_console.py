@@ -2162,7 +2162,7 @@ eval(quote + workflow + 'console.log(compatibilityWorkflowCommand("run"));');
 
 
 class SharedParameterEditorTest(unittest.TestCase):
-    def test_guided_lr_and_explicit_repartition_preserve_sample_contract(self):
+    def test_guided_lr_preserves_sample_contract_through_review_and_save(self):
         import numpy as np
         from lnl_toolbox.catalog import load_yaml
         from lnl_toolbox.cli.paper_editor import PaperDraft
@@ -2213,29 +2213,23 @@ class SharedParameterEditorTest(unittest.TestCase):
                     self.assertEqual(result["review_details"]["validation_before"],
                                      result["review_details"]["validation_after"])
                     previous = membership(original, root / f"before-{source_is_pool}")
-                    unchanged = membership(draft.effective(), root / f"after-{source_is_pool}")
+                    saved = command_console._save_config(
+                        {**request, "content": result["content"], "expected_review_content": result["content"]},
+                        destination=root / f"save-{source_is_pool}.yaml",
+                    )
+                    effective = load_yaml(command_console.ROOT / saved["path"])
+                    self.assertEqual(effective, draft.effective())
+                    self.assertEqual(saved["content"], result["content"])
+                    unchanged = membership(effective, root / f"after-{source_is_pool}")
                     np.testing.assert_array_equal(previous.validation_indices, unchanged.validation_indices)
                     np.testing.assert_array_equal(previous.train_indices, unchanged.train_indices)
                     self.assertEqual(previous.data_fingerprint, unchanged.data_fingerprint)
                     self.assertEqual(previous.manifest.mapping_hash, unchanged.manifest.mapping_hash)
 
-                    draft.select_validation_pool(True)
-                    reviewed = command_console._save_config({**request, "repartition_validation": True},
-                        for_review=True, destination=root / f"pool-{source_is_pool}.yaml")
-                    saved = command_console._save_config({**request, "content": reviewed["content"],
-                        "expected_review_content": reviewed["content"]}, destination=root / f"save-{source_is_pool}.yaml")
-                    effective = load_yaml(command_console.ROOT / saved["path"])
-                    self.assertEqual(effective, draft.effective())
-                    self.assertEqual(saved["content"], reviewed["content"])
-                    repartitioned = membership(effective, root / f"pool-run-{source_is_pool}")
-                    self.assertEqual(repartitioned.validation_indices.size, previous.validation_indices.size)
-                    if not source_is_pool:
-                        self.assertGreater(np.intersect1d(repartitioned.validation_indices, np.arange(90)).size, 0)
-                        self.assertFalse(np.array_equal(repartitioned.validation_indices, previous.validation_indices))
-                        self.assertEqual(reviewed["review_details"]["validation_after"]["source"], "training_pool")
-                    np.testing.assert_array_equal(repartitioned.dataset_for(DataRole.TEST).indices, np.arange(100, 120))
+                    np.testing.assert_array_equal(unchanged.dataset_for(DataRole.TEST).indices, np.arange(100, 120))
                     draft.undo()
                     self.assertEqual(draft.effective()["data"], original["data"])
+                    self.assertEqual(draft.effective()["optimizer"]["lr"], original["optimizer"]["lr"])
 
     def test_paper_review_reports_change_before_save_requires_acknowledgement(self):
         import yaml

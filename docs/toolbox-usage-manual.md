@@ -69,10 +69,10 @@ method-owned training phases. Editors do not replace validation or production
 admission. Keep the resulting YAML or exact override arguments for provenance.
 
 Guided edits such as changing LR preserve the selected plan's validation
-policy. To request a new holdout explicitly, use `split training_pool` in
-the terminal or the corresponding Web checkbox. Use `split preserve` or
-`undo` in the terminal to keep the plan's policy. Switching datasets can
-select a different compatible plan; check its effective split in Review.
+policy. Quick Start does not offer a separate repartition action. The selected
+dataset and experiment protocol determine the split; custom YAML still supports
+explicit split configuration. Switching datasets can select a different
+compatible plan; check its effective split in Review.
 Review reports changes to split settings and lists deviations from the
 paper reference that require confirmation. A matching validation count
 alone does not establish identical sample membership.

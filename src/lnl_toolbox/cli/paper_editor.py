@@ -21,8 +21,7 @@ class PaperDraft:
                        _field_map(self.config, self.method, dataset_profile=dataset_profile).items()
                        if field.get("editable") and field.get("visible") is not False}
         self._edits: dict[str, object] = {}
-        self.repartition_validation = False
-        self._history: list[tuple[dict[str, object], bool]] = []
+        self._history: list[dict[str, object]] = []
 
     def edit(self, path: str, value: str) -> None:
         if path not in self.fields:
@@ -35,20 +34,12 @@ class PaperDraft:
         else:
             parsed = parse_override_value(value)
         parsed = _coerce_patch_value(field, parsed)
-        self._remember()
+        self._history.append(dict(self._edits))
         self._edits[path] = parsed
-
-    def _remember(self) -> None:
-        self._history.append((dict(self._edits), self.repartition_validation))
-
-    def select_validation_pool(self, enabled: bool) -> None:
-        if enabled != self.repartition_validation:
-            self._remember()
-            self.repartition_validation = enabled
 
     def undo(self) -> None:
         if self._history:
-            self._edits, self.repartition_validation = self._history.pop()
+            self._edits = self._history.pop()
 
     @property
     def argv(self) -> list[str]:
@@ -60,7 +51,6 @@ class PaperDraft:
             self.config, source_method=self.method, recipe_id=self.recipe,
             patches=[{"path": path, "value": value} for path, value in self._edits.items()],
             for_review=for_review, acknowledge_paper_impact=acknowledge_paper_impact,
-            repartition_validation=self.repartition_validation,
             dataset_profile=self.dataset_profile,
         )
 
@@ -76,8 +66,6 @@ def edit_interactively(draft: PaperDraft, *, standalone: bool = False) -> bool:
         actions = [
             ("review", text("确认参数", "Review parameters")),
             ("undo", text("撤销上次修改", "Undo last change")),
-            ("split-pool", text("从训练池重新划分", "Repartition the training pool")),
-            ("split-preserve", text("保留原验证划分", "Preserve the validation split")),
         ]
         if standalone:
             actions[0] = ("review", text("另存 YAML", "Save YAML as"))
@@ -100,9 +88,6 @@ def edit_interactively(draft: PaperDraft, *, standalone: bool = False) -> bool:
             return True
         if action == "undo":
             draft.undo()
-            continue
-        if action.startswith("split-"):
-            draft.select_validation_pool(action == "split-pool")
             continue
         path = action.removeprefix("field:")
         field = draft.fields[path]

@@ -1759,7 +1759,7 @@ def draft_review_details(before: dict[str, Any] | None, after: dict[str, Any]) -
 def prepare_parameter_draft(
     source_config: dict[str, Any] | None, *, source_method: str = "", recipe_id: str = "",
     patches: list[dict[str, object]] | None = None, content: str | None = None,
-    for_review: bool = False, repartition_validation: bool = False,
+    for_review: bool = False,
     acknowledge_paper_impact: bool = False,
     dataset_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1853,13 +1853,6 @@ def prepare_parameter_draft(
             _synchronize_derived_parameters(parsed, method)
         parsed = synchronize_experiment_seed(parsed)
         _assert_locked_parameters_unchanged(source_config, parsed, method)
-        if repartition_validation:
-            from lnl_toolbox.quickstart.templates import configure_validation_split
-
-            data = parsed.get("data") or {}
-            if "folds" in data or data.get("noisy_validation_manifest"):
-                raise ValueError("Cannot repartition a fold or explicit noisy validation manifest.")
-            configure_validation_split(parsed)
     _record_paper_parameter_status(
         parsed,
         method,
